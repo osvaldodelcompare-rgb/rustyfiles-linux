@@ -516,6 +516,7 @@ pub struct Browser {
     view: ViewMode,
     show_preview: bool,
     show_hidden: bool,
+    dark: bool,
     clipboard: Option<Clipboard>,
     places: Vec<(String, PathBuf, IconName)>,
     drives: Vec<Drive>,
@@ -528,6 +529,7 @@ pub struct Browser {
     thumb_requests: HashSet<(PathBuf, u32)>,
     /// The first lines of the selected text file, and the file being read.
     preview_text: Option<(PathBuf, String)>,
+    preview_dims: Option<(PathBuf, (u32, u32))>,
     preview_request: Option<PathBuf>,
     focus: FocusHandle,
 }
@@ -552,6 +554,7 @@ impl Browser {
             view: ViewMode::Details,
             show_preview: true,
             show_hidden: false,
+            dark: true,
             clipboard: None,
             places,
             drives,
@@ -561,6 +564,7 @@ impl Browser {
             thumbs: HashMap::new(),
             thumb_requests: HashSet::new(),
             preview_text: None,
+            preview_dims: None,
             preview_request: None,
             focus,
         };
@@ -861,6 +865,12 @@ impl Browser {
 
     fn toggle_preview(&mut self, cx: &mut Context<Self>) {
         self.show_preview = !self.show_preview;
+        cx.notify();
+    }
+
+    fn toggle_theme(&mut self, cx: &mut Context<Self>) {
+        self.dark = !self.dark;
+        apply_theme(self.dark, cx);
         cx.notify();
     }
 
@@ -1418,32 +1428,53 @@ impl Browser {
     fn request_preview(&mut self, cx: &mut Context<Self>) {
         let panel = self.active_panel();
         let selected = panel.selected_entry();
-        let path = match selected {
-            Some(entry) if panel.archive.is_none() && !entry.is_dir() && is_text_ext(&entry.ext) => {
-                Some(panel.dir.join(&*entry.name))
+        let (path, wants_text, wants_dims) = match selected {
+            Some(entry) if panel.archive.is_none() && !entry.is_dir() => {
+                let wants_text = is_text_ext(&entry.ext);
+                let wants_dims = kind_of(entry) == FileKind::Image;
+                (Some(panel.dir.join(&*entry.name)), wants_text, wants_dims)
             }
-            _ => None,
+            _ => (None, false, false),
         };
         let Some(path) = path else {
-            if self.preview_text.is_some() || self.preview_request.is_some() {
+            if self.preview_text.is_some() || self.preview_dims.is_some() || self.preview_request.is_some() {
                 self.preview_text = None;
+                self.preview_dims = None;
                 self.preview_request = None;
             }
             return;
         };
-        if self.preview_text.as_ref().is_some_and(|(p, _)| *p == path) || self.preview_request.as_ref() == Some(&path) {
+        if self.preview_request.as_ref() == Some(&path) {
+            return;
+        }
+        let text_known = !wants_text || self.preview_text.as_ref().is_some_and(|(p, _)| *p == path);
+        let dims_known = !wants_dims || self.preview_dims.as_ref().is_some_and(|(p, _)| *p == path);
+        if text_known && dims_known {
             return;
         }
         self.preview_text = None;
+        self.preview_dims = None;
         self.preview_request = Some(path.clone());
         cx.spawn(async move |this, cx| {
             let read_path = path.clone();
-            let text = cx.background_executor().spawn(async move { read_text_preview(&read_path) }).await;
+            let (text, dims) = cx
+                .background_executor()
+                .spawn(async move {
+                    let text = if wants_text { read_text_preview(&read_path) } else { String::new() };
+                    let dims = if wants_dims { rf_win::look::decode::dimensions(&read_path) } else { None };
+                    (text, dims)
+                })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 if this.preview_request.as_ref() == Some(&path) {
                     this.preview_request = None;
                 }
-                this.preview_text = Some((path, text));
+                if wants_text {
+                    this.preview_text = Some((path.clone(), text));
+                }
+                if let Some(dims) = dims {
+                    this.preview_dims = Some((path, dims));
+                }
                 cx.notify();
             });
         })
@@ -1534,7 +1565,7 @@ impl Browser {
         let mut children: Vec<AnyElement> = Vec::new();
         children.push(
             h_flex()
-                .h(px(30.))
+                .h(px(26.))
                 .px_2()
                 .items_center()
                 .child(Icon::new(IconName::FolderOpen).size(px(16.)).text_color(accent))
@@ -1555,7 +1586,7 @@ impl Browser {
             children.push(
                 h_flex()
                     .id(("tab", index))
-                    .h(px(30.))
+                    .h(px(26.))
                     .px_3()
                     .gap_1p5()
                     .items_center()
@@ -1593,7 +1624,7 @@ impl Browser {
         children.push(
             div()
                 .id("tab-new")
-                .size(px(24.))
+                .size(px(22.))
                 .ml_1()
                 .flex()
                 .items_center()
@@ -1607,7 +1638,7 @@ impl Browser {
                 .into_any_element(),
         );
         h_flex()
-            .h(px(36.))
+            .h(px(32.))
             .flex_shrink_0()
             .items_end()
             .gap_1()
@@ -1631,7 +1662,7 @@ impl Browser {
         let path_icon = if active.archive.is_some() { IconName::FileArchive } else { IconName::FolderOpen };
         let grid = self.view == ViewMode::Grid;
         h_flex()
-            .h(px(40.))
+            .h(px(36.))
             .flex_shrink_0()
             .items_center()
             .gap_1()
@@ -1658,7 +1689,7 @@ impl Browser {
                     .flex_1()
                     .min_w_0()
                     .mx_2()
-                    .h(px(30.))
+                    .h(px(26.))
                     .px_2()
                     .rounded(px(6.))
                     .bg(input_bg)
@@ -1705,7 +1736,7 @@ impl Browser {
         let has_selection = active.selected.is_some();
         let has_clipboard = self.clipboard.is_some();
         h_flex()
-            .h(px(38.))
+            .h(px(34.))
             .flex_shrink_0()
             .items_center()
             .gap_0p5()
@@ -1830,6 +1861,16 @@ impl Browser {
                 cx,
                 |this, _window, cx| this.toggle_preview(cx),
             ))
+            .child(action_button(
+                "theme",
+                if self.dark { IconName::Sun } else { IconName::Moon },
+                "Tema",
+                "Cambiar entre tema oscuro y claro",
+                true,
+                false,
+                cx,
+                |this, _window, cx| this.toggle_theme(cx),
+            ))
             .when_some(self.job.clone(), |d, job| {
                 let pct = if job.total == 0 { 0 } else { (job.done * 100 / job.total).min(100) };
                 d.child(separator(border)).child(
@@ -1886,7 +1927,7 @@ impl Browser {
             h_flex()
                 .id(id)
                 .mx_2()
-                .h(px(if sub.is_some() { 36. } else { 30. }))
+                .h(px(if sub.is_some() { 34. } else { 28. }))
                 .px_2()
                 .gap_2()
                 .items_center()
@@ -1909,6 +1950,19 @@ impl Browser {
         };
 
         let mut children: Vec<AnyElement> = Vec::new();
+        children.push(
+            h_flex()
+                .h(px(34.))
+                .flex_shrink_0()
+                .px_3()
+                .gap_2()
+                .items_center()
+                .border_b_1()
+                .border_color(sidebar_border)
+                .child(Icon::new(IconName::FolderOpen).size(px(15.)).text_color(accent))
+                .child(div().text_sm().font_weight(gpui_kit::FontWeight::SEMIBOLD).child("rustyfiles"))
+                .into_any_element(),
+        );
         children.push(section("Acceso rápido"));
         let home_path = home();
         let home_here = *current == home_path;
@@ -1939,6 +1993,17 @@ impl Browser {
             );
         }
 
+        children.push(section("Accesos rápidos"));
+        for (index, (icon, label, path)) in quick_places().into_iter().enumerate() {
+            let here = path == *current;
+            let target = path;
+            children.push(
+                row(("quick", index), icon, muted, label, None, here)
+                    .on_click(cx.listener(move |this, _, _, cx| this.go(tab, panel, target.clone(), cx)))
+                    .into_any_element(),
+            );
+        }
+
         let clipboard = self.clipboard.as_ref().map(|c| {
             let verb = if c.cut { "cortados" } else { "copiados" };
             format!("{} {verb}", c.paths.len())
@@ -1946,13 +2011,28 @@ impl Browser {
         children.push(
             v_flex()
                 .mt_auto()
-                .p_3()
-                .gap_1()
-                .text_xs()
-                .text_color(muted)
-                .child(div().child("Escriba para filtrar"))
-                .child(div().child("F1 · atajos de teclado"))
-                .when_some(clipboard, |d, text| d.child(div().text_color(accent).child(text)))
+                .flex_shrink_0()
+                .p_2()
+                .gap_0p5()
+                .border_t_1()
+                .border_color(sidebar_border)
+                .child(footer_button(
+                    "footer-shortcuts",
+                    IconName::Keyboard,
+                    "Atajos de teclado",
+                    "F1",
+                    cx,
+                    |this, cx| this.open_shortcuts(cx),
+                ))
+                .child(footer_button(
+                    "footer-theme",
+                    if self.dark { IconName::Sun } else { IconName::Moon },
+                    if self.dark { "Tema claro" } else { "Tema oscuro" },
+                    "",
+                    cx,
+                    |this, cx| this.toggle_theme(cx),
+                ))
+                .when_some(clipboard, |d, text| d.child(div().px_2().pt_1().text_xs().text_color(accent).child(text)))
                 .into_any_element(),
         );
 
@@ -2026,7 +2106,7 @@ impl Browser {
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_sort(tab_index, panel_index, key, cx)))
         };
         let header = h_flex()
-            .h(px(26.))
+            .h(px(24.))
             .flex_shrink_0()
             .px_2()
             .gap_1()
@@ -2162,7 +2242,7 @@ impl Browser {
     }
 
     fn render_grid(&self, panel: &Panel, tab_index: usize, panel_index: usize, cx: &mut Context<Self>) -> AnyElement {
-        let (fg, muted, accent, hover, selection, border, active_border) = {
+        let (fg, muted, accent, hover, selection, border, active_border, tile_bg) = {
             let theme = cx.theme();
             (
                 theme.foreground,
@@ -2172,6 +2252,7 @@ impl Browser {
                 theme.list_active,
                 theme.border,
                 theme.list_active_border,
+                theme.muted,
             )
         };
         let visible = panel.visible(self.show_hidden);
@@ -2191,16 +2272,16 @@ impl Browser {
             tiles.push(
                 v_flex()
                     .id(("tile", tab_index * 100_000 + panel_index * 10_000 + index))
-                    .w(px(112.))
-                    .h(px(116.))
-                    .p_2()
+                    .w(px(120.))
+                    .h(px(128.))
+                    .p_1p5()
                     .gap_1()
                     .items_center()
-                    .rounded(px(6.))
+                    .rounded(px(8.))
                     .cursor_pointer()
                     .text_xs()
                     .text_color(fg)
-                    .border_1()
+                    .border_2()
                     .border_color(if selected { active_border } else { gpui_kit::hsla(0., 0., 0., 0.) })
                     .when(selected, |d| d.bg(selection))
                     .hover(move |s| s.bg(hover))
@@ -2208,15 +2289,28 @@ impl Browser {
                         div()
                             .flex_1()
                             .w_full()
+                            .rounded(px(6.))
+                            .bg(tile_bg)
+                            .border_1()
+                            .border_color(if selected { active_border } else { border })
                             .flex()
                             .items_center()
                             .justify_center()
                             .when_some(thumb, |d, picture| {
-                                d.child(img(picture).max_w_full().max_h_full().object_fit(ObjectFit::Contain))
+                                d.child(img(picture).max_w_full().max_h_full().p_1().object_fit(ObjectFit::Contain))
                             })
-                            .when(no_thumb, |d| d.child(Icon::new(icon).size(px(38.)).text_color(color))),
+                            .when(no_thumb, |d| d.child(Icon::new(icon).size(px(40.)).text_color(color))),
                     )
-                    .child(div().w_full().text_center().overflow_hidden().child(name))
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(28.))
+                            .text_center()
+                            .line_height(px(14.))
+                            .line_clamp(2)
+                            .overflow_hidden()
+                            .child(name),
+                    )
                     .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                         this.activate_panel(tab_index, panel_index, window, cx);
                         this.tabs[tab_index].panels[panel_index].selected = Some(index);
@@ -2231,13 +2325,14 @@ impl Browser {
         if tiles.is_empty() {
             tiles.push(self.empty_state(panel, muted));
         }
-        v_flex()
+        h_flex()
             .id(("grid", tab_index * 2 + panel_index))
             .flex_1()
             .min_h_0()
-            .p_2()
-            .gap_1()
+            .p_3()
+            .gap_2()
             .flex_wrap()
+            .items_start()
             .content_start()
             .overflow_y_scrollbar()
             .border_t_1()
@@ -2304,7 +2399,7 @@ impl Browser {
             .border_color(border)
             .child(
                 h_flex()
-                    .h(px(26.))
+                    .h(px(24.))
                     .px_3()
                     .gap_2()
                     .items_center()
@@ -2350,7 +2445,7 @@ impl Browser {
             )
             .child(
                 h_flex()
-                    .h(px(22.))
+                    .h(px(20.))
                     .flex_shrink_0()
                     .px_3()
                     .gap_2()
@@ -2447,9 +2542,12 @@ impl Browser {
         let text = path
             .as_ref()
             .and_then(|p| self.preview_text.as_ref().filter(|(tp, _)| tp == p).map(|(_, text)| text.clone()));
+        let dims = path
+            .as_ref()
+            .and_then(|p| self.preview_dims.as_ref().filter(|(dp, _)| dp == p).map(|(_, dims)| *dims));
 
         let header = h_flex()
-            .h(px(32.))
+            .h(px(28.))
             .flex_shrink_0()
             .px_3()
             .items_center()
@@ -2517,10 +2615,20 @@ impl Browser {
                             }),
                     )
                     .child(div().text_sm().font_weight(gpui_kit::FontWeight::SEMIBOLD).text_color(fg).child(name))
-                    .child(div().text_xs().text_color(muted).child(type_text))
-                    .child(info_row("Tamaño", file_size, muted, fg))
-                    .child(info_row("Modificado", modified, muted, fg))
-                    .child(info_row("Ruta", full_path, muted, fg));
+                    .child(
+                        v_flex()
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(border)
+                            .overflow_hidden()
+                            .child(property_row("Tipo", type_text, muted, fg, border))
+                            .child(property_row("Tamaño", file_size, muted, fg, border))
+                            .when_some(dims, |d, (w, h)| {
+                                d.child(property_row("Dimensiones", format!("{w} × {h} px"), muted, fg, border))
+                            })
+                            .child(property_row("Modificado", modified, muted, fg, border))
+                            .child(property_row("Ruta", full_path, muted, fg, border)),
+                    );
                 if let Some(text) = text.filter(|t| !t.is_empty()) {
                     details = details.child(
                         v_flex()
@@ -2598,7 +2706,7 @@ impl Browser {
             .map(|d| d.free)
             .filter(|free| *free > 0);
         h_flex()
-            .h(px(28.))
+            .h(px(26.))
             .flex_shrink_0()
             .px_3()
             .gap_4()
@@ -2818,13 +2926,70 @@ fn separator(color: gpui_kit::Hsla) -> AnyElement {
     div().w(px(1.)).h(px(18.)).mx_1().bg(color).into_any_element()
 }
 
-fn info_row(label: &'static str, value: String, muted: gpui_kit::Hsla, fg: gpui_kit::Hsla) -> AnyElement {
+fn property_row(
+    label: &'static str,
+    value: String,
+    muted: gpui_kit::Hsla,
+    fg: gpui_kit::Hsla,
+    border: gpui_kit::Hsla,
+) -> AnyElement {
     h_flex()
-        .gap_2()
+        .min_h(px(26.))
+        .border_b_1()
+        .border_color(border)
         .text_xs()
-        .child(div().w(px(70.)).flex_shrink_0().text_color(muted).child(label))
-        .child(div().flex_1().min_w_0().text_color(fg).child(value))
+        .child(div().w(px(84.)).flex_shrink_0().px_2().py_1().text_color(muted).child(label))
+        .child(div().flex_1().min_w_0().px_2().py_1().text_color(fg).child(value))
         .into_any_element()
+}
+
+/// A sidebar row of the footer: the whole width, a picture, a word and its key.
+fn footer_button(
+    id: &'static str,
+    icon: IconName,
+    label: &'static str,
+    hint: &'static str,
+    cx: &mut Context<Browser>,
+    run: impl Fn(&mut Browser, &mut Context<Browser>) + 'static,
+) -> AnyElement {
+    let (fg, muted, hover) = {
+        let theme = cx.theme();
+        (theme.foreground, theme.muted_foreground, theme.button_hover)
+    };
+    h_flex()
+        .id(id)
+        .h(px(26.))
+        .px_2()
+        .gap_2()
+        .items_center()
+        .rounded(px(4.))
+        .cursor_pointer()
+        .text_xs()
+        .text_color(fg)
+        .hover(move |s| s.bg(hover))
+        .child(Icon::new(icon).size(px(13.)).text_color(muted))
+        .child(div().flex_1().child(label))
+        .when(!hint.is_empty(), |d| d.child(div().text_color(muted).child(hint)))
+        .on_click(cx.listener(move |this, _, _, cx| run(this, cx)))
+        .into_any_element()
+}
+
+/// The places under the drives: the root of the file system and the Trash, when the desktop
+/// has one.
+fn quick_places() -> Vec<(IconName, String, PathBuf)> {
+    let mut out = vec![(IconName::HardDrive, "Raíz del sistema".to_string(), PathBuf::from("/"))];
+    let trash = trash_dir();
+    if trash.is_dir() {
+        out.push((IconName::Trash, "Papelera".to_string(), trash));
+    }
+    out
+}
+
+fn trash_dir() -> PathBuf {
+    match std::env::var_os("XDG_DATA_HOME") {
+        Some(data) => PathBuf::from(data).join("Trash/files"),
+        None => home().join(".local/share/Trash/files"),
+    }
 }
 
 fn tool_button(
@@ -2842,7 +3007,7 @@ fn tool_button(
     };
     let mut button = div()
         .id(id)
-        .size(px(30.))
+        .size(px(28.))
         .flex_shrink_0()
         .rounded(px(6.))
         .flex()
@@ -2856,7 +3021,7 @@ fn tool_button(
     } else {
         button = button.text_color(disabled);
     }
-    button.child(Icon::new(icon).size(px(17.))).into_any_element()
+    button.child(Icon::new(icon).size(px(16.))).into_any_element()
 }
 
 fn action_button(
@@ -2892,7 +3057,71 @@ fn action_button(
     } else {
         button = button.text_color(disabled);
     }
-    button.child(Icon::new(icon).size(px(14.))).child(label).into_any_element()
+    button.child(Icon::new(icon).size(px(13.))).child(label).into_any_element()
+}
+
+/// The window's palette: a deep neutral background, one step of elevation for the bars and
+/// cards, discreet borders, light text and the blue accent on the selection. Light keeps the
+/// toolkit's own theme.
+fn apply_theme(dark: bool, cx: &mut gpui_kit::App) {
+    use gpui_kit::component::theme::{Theme, ThemeMode};
+    Theme::change(if dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
+    if !dark {
+        return;
+    }
+    let white = |a: f32| gpui_kit::hsla(0., 0., 1., a);
+    // The original dark window's accent is Windows' blue (#0078D4); the surfaces around it
+    // are neutral near-black greys, one step apart.
+    let accent: gpui_kit::Hsla = gpui_kit::rgb(0x0078D4).into();
+    let accent_fill = gpui_kit::Hsla { a: 0.28, ..accent };
+    let sidebar_accent = gpui_kit::Hsla { a: 0.24, ..accent };
+    let input_selection = gpui_kit::Hsla { a: 0.34, ..accent };
+    Theme::update(cx, |t| {
+        t.background = gpui_kit::rgb(0x121212).into();
+        t.foreground = gpui_kit::rgb(0xE8E8E8).into();
+        t.border = gpui_kit::rgb(0x2A2A2A).into();
+        t.accent = accent;
+        t.accent_foreground = gpui_kit::rgb(0xFFFFFF).into();
+        t.primary = accent;
+        t.primary_foreground = gpui_kit::rgb(0xFFFFFF).into();
+        t.ring = accent;
+        t.secondary = gpui_kit::rgb(0x1B1B1B).into();
+        t.secondary_foreground = gpui_kit::rgb(0xD0D0D0).into();
+        t.secondary_hover = white(0.08);
+        t.button = gpui_kit::rgb(0x1B1B1B).into();
+        t.button_hover = white(0.08);
+        t.muted = gpui_kit::rgb(0x1B1B1B).into();
+        t.muted_foreground = gpui_kit::rgb(0x9A9A9A).into();
+        t.popover = gpui_kit::rgb(0x1B1B1B).into();
+        t.popover_foreground = gpui_kit::rgb(0xE8E8E8).into();
+        t.input = gpui_kit::rgb(0x333333).into();
+        t.selection = input_selection;
+        t.colors.list = gpui_kit::rgb(0x121212).into();
+        t.list_hover = white(0.06);
+        t.list_active = accent_fill;
+        t.list_active_border = accent;
+        t.list_even = white(0.02);
+        t.table_head = gpui_kit::rgb(0x101010).into();
+        t.table_head_foreground = gpui_kit::rgb(0xA0A0A0).into();
+        t.table_even = white(0.02);
+        t.sidebar = gpui_kit::rgb(0x161616).into();
+        t.sidebar_accent = sidebar_accent;
+        t.sidebar_accent_foreground = gpui_kit::rgb(0xF2F2F2).into();
+        t.sidebar_border = gpui_kit::rgb(0x202020).into();
+        t.sidebar_foreground = gpui_kit::rgb(0xD0D0D0).into();
+        t.tab_bar = gpui_kit::rgb(0x0C0C0C).into();
+        t.tab_active = gpui_kit::rgb(0x1B1B1B).into();
+        t.tab_active_foreground = gpui_kit::rgb(0xF0F0F0).into();
+        t.tab_foreground = gpui_kit::rgb(0x9A9A9A).into();
+        t.title_bar = gpui_kit::rgb(0x0C0C0C).into();
+        t.title_bar_border = gpui_kit::rgb(0x202020).into();
+        t.status_bar = gpui_kit::rgb(0x0C0C0C).into();
+        t.status_bar_border = gpui_kit::rgb(0x202020).into();
+        t.danger = gpui_kit::rgb(0xE5484D).into();
+        t.scrollbar = gpui_kit::rgb(0x121212).into();
+        t.scrollbar_thumb = white(0.18);
+        t.scrollbar_thumb_hover = white(0.30);
+    });
 }
 
 fn home() -> PathBuf {
@@ -3123,6 +3352,7 @@ pub fn main() {
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            apply_theme(true, cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(gpui_kit::Bounds {
                     origin: point(px(80.), px(60.)),
