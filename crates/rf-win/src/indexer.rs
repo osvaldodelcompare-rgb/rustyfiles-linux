@@ -148,6 +148,7 @@ const IDLE_BEFORE_WALK: Duration = Duration::from_secs(60);
 const RESCAN_NETWORK: Duration = Duration::from_secs(30 * 60);
 
 /// Time since the last keyboard or mouse input in this session.
+#[cfg(windows)]
 fn idle_for() -> Duration {
     use windows::Win32::System::SystemInformation::GetTickCount;
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
@@ -156,6 +157,11 @@ fn idle_for() -> Duration {
         return Duration::MAX;
     }
     Duration::from_millis(unsafe { GetTickCount() }.wrapping_sub(li.dwTime) as u64)
+}
+
+#[cfg(not(windows))]
+fn idle_for() -> Duration {
+    Duration::MAX
 }
 
 /// Waits until the PC has been idle for [`IDLE_BEFORE_WALK`]; false when cancelled meanwhile.
@@ -201,7 +207,10 @@ pub fn start(roots: Vec<PathBuf>, dir: PathBuf) {
     let cancel = Arc::new(AtomicBool::new(false));
     let mut slots = Vec::new();
     for root in roots {
+        #[cfg(windows)]
         let journaled = crate::usn::query(&root).is_some();
+        #[cfg(not(windows))]
+        let journaled = false;
         let spinning = crate::drives::seek_penalty(&root) == Some(true);
         let network = crate::drives::is_network_path(&root);
         let cloud = !journaled && !network && is_cloud_drive(&root);
@@ -294,20 +303,23 @@ fn run(slot: Arc<Slot>, cancel: Arc<AtomicBool>) {
     // made the thread wait for itself, holding every search of the drive behind the waiting writer: the C: index of a PC whose journal
     // still had the saved position was never searched nor saved again)
     let loaded = slot.index.read().is_some();
-    let caught = loaded.then(|| crate::nameindex::catch_up_locked(&slot.index, &cancel));
-    match caught {
-        Some(Ok(n)) => {
-            log::info!("indexer: {} caught up from the change journal in {:.2} s, {n} folders listed again", slot.root.display(), t.elapsed().as_secs_f32());
-            slot.changed_since_save.store(true, Ordering::Relaxed);
-            save(&slot);
-            follow(slot, &cancel);
-            return;
+    #[cfg(windows)]
+    {
+        let caught = loaded.then(|| crate::nameindex::catch_up_locked(&slot.index, &cancel));
+        match caught {
+            Some(Ok(n)) => {
+                log::info!("indexer: {} caught up from the change journal in {:.2} s, {n} folders listed again", slot.root.display(), t.elapsed().as_secs_f32());
+                slot.changed_since_save.store(true, Ordering::Relaxed);
+                save(&slot);
+                follow(slot, &cancel);
+                return;
+            }
+            Some(Err(e)) => {
+                let saved = slot.index.read().as_ref().and_then(|ix| ix.journal());
+                log::info!("indexer: {}: the change journal can't tell ({e:?}; saved at {saved:?}, journal now {:?}), walking", slot.root.display(), crate::usn::query(&slot.root));
+            }
+            None => {}
         }
-        Some(Err(e)) => {
-            let saved = slot.index.read().as_ref().and_then(|ix| ix.journal());
-            log::info!("indexer: {}: the change journal can't tell ({e:?}; saved at {saved:?}, journal now {:?}), walking", slot.root.display(), crate::usn::query(&slot.root));
-        }
-        None => {}
     }
     // a walk again (the saved index stays searchable meanwhile) or any walk of a hard drive: once the PC is idle. Only an SSD's first
     // walk starts at once: until it is done there is nothing to search.
@@ -332,6 +344,7 @@ fn run(slot: Arc<Slot>, cancel: Arc<AtomicBool>) {
 
 /// 3. keeps up with changes until cancelled.
 fn follow(slot: Arc<Slot>, cancel: &Arc<AtomicBool>) {
+    #[cfg(windows)]
     if slot.journaled {
         return follow_journal(&slot, cancel);
     }
@@ -345,7 +358,10 @@ fn follow(slot: Arc<Slot>, cancel: &Arc<AtomicBool>) {
     // The journal position one round ago: by now the watcher has reported every change
     // before it and the folders were listed again, so the saved index is current up to there
     // (a start reads from it; reading a little twice costs nothing).
+    #[cfg(windows)]
     let mut seen = crate::usn::query(&slot.root).map(|j| j.next);
+    #[cfg(not(windows))]
+    let mut seen: Option<i64> = None;
     while !cancel.load(Ordering::Relaxed) {
         std::thread::sleep(Duration::from_secs(1));
         // let go of for an eject ([`release_drive`]): nothing on the drive is touched until it has stayed past the grace time; then
@@ -385,7 +401,10 @@ fn follow(slot: Arc<Slot>, cancel: &Arc<AtomicBool>) {
                 });
             }
         }
+        #[cfg(windows)]
         let now = crate::usn::query(&slot.root).map(|j| j.next);
+        #[cfg(not(windows))]
+        let now: Option<i64> = None;
         let dirs: Vec<PathBuf> = slot.dirty.lock().drain().collect();
         if !dirs.is_empty() {
             crate::nameindex::refresh_locked(&slot.index, &dirs, cancel);
@@ -479,6 +498,7 @@ pub fn status() -> Vec<(PathBuf, State, usize, usize)> {
 
 /// The drives worth indexing: local, fixed, NTFS or ReFS. Cloud drives (Google Drive, a
 /// mounted share) and removable disks stay out: walking them would download files or wake disks.
+#[cfg(windows)]
 pub fn local_roots(hard_drives: bool) -> Vec<PathBuf> {
     crate::drives::list_drives()
         .into_iter()
@@ -487,6 +507,11 @@ pub fn local_roots(hard_drives: bool) -> Vec<PathBuf> {
         .filter(|d| hard_drives || crate::drives::seek_penalty(&d.root) != Some(true))
         .map(|d| d.root)
         .collect()
+}
+
+#[cfg(not(windows))]
+pub fn local_roots(_hard_drives: bool) -> Vec<PathBuf> {
+    dirs::home_dir().into_iter().collect()
 }
 
 /// The mapped network drives worth indexing: reachable SMB shares (a drive whose server did not
@@ -547,6 +572,7 @@ pub fn running() -> bool {
 /// [`follow`] for a volume with a change journal: once a second the folders it names are listed
 /// again ([`Index::catch_up`]). When it can't tell (records dropped while the app was suspended,
 /// a reset journal, a flood of changes), the root is walked again.
+#[cfg(windows)]
 fn follow_journal(slot: &Slot, cancel: &AtomicBool) {
     let mut last_save = Instant::now();
     let mut unreadable = 0;

@@ -1,8 +1,11 @@
 use std::path::PathBuf;
 
+#[cfg(windows)]
 use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW};
+#[cfg(windows)]
 use windows::core::PCWSTR;
 
+#[cfg(windows)]
 use crate::wide::{from_wide, wide};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,7 +48,11 @@ impl Drive {
         } else {
             self.label.clone()
         };
-        format!("{label} ({}:)", self.letter)
+        if self.letter == '/' || self.letter == ' ' {
+            label
+        } else {
+            format!("{label} ({}:)", self.letter)
+        }
     }
     pub fn used_fraction(&self) -> f32 {
         if self.total == 0 { 0.0 } else { 1.0 - self.free as f32 / self.total as f32 }
@@ -84,10 +91,16 @@ pub fn hidden() -> u32 {
 
 /// The drives Explorer itself is told not to show: the `NoDrives` value of Explorer's policies, the user's and the machine's (what
 /// "Hide these specified drives in My Computer" and the tweak tools write). A drive hidden there is hidden here too.
+#[cfg(windows)]
 pub fn policy_hidden() -> u32 {
     const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer";
     let read = |root: &windows_registry::Key| root.open(KEY).ok().and_then(|k| k.get_u32("NoDrives").ok()).unwrap_or(0);
     (read(windows_registry::CURRENT_USER) | read(windows_registry::LOCAL_MACHINE)) & 0x03FF_FFFF
+}
+
+#[cfg(not(windows))]
+pub fn policy_hidden() -> u32 {
+    0
 }
 
 /// The drives a list of places shows: all of them less the ones the user hides and the ones Explorer hides.
@@ -96,26 +109,55 @@ pub fn policy_hidden() -> u32 {
 /// not the system volume, stills shows up, even though I can hide it in the Windows Explorer ... I would like for an option where we
 /// can hide volumes in rustyfiles"). A hidden drive is only not LISTED: its address typed into the address bar opens it as before.
 /// It is also not asked for its name and its size, which is where a volume that cannot be read answers slowly or with an error.
+#[cfg(windows)]
 pub fn visible_drives() -> Vec<Drive> {
     // empty slots of a card reader are left out, as File Explorer's "Hide empty drives" (on by default) does: a reader with an SD and
     // a microSD slot showed an "E:" that could only say "the drive is not ready" beside the card in use (issue 1206)
     list_drives_except(hidden() | policy_hidden()).into_iter().filter(|d| !d.no_media).collect()
 }
 
+#[cfg(not(windows))]
+pub fn visible_drives() -> Vec<Drive> {
+    list_drives()
+}
+
 /// Whether drive letter `letter` exists in the system at all right now (one call, nothing is read from the drive): a drive the user
 /// hides from the list still exists; an unplugged one does not.
+#[cfg(windows)]
 pub fn letter_present(letter: char) -> bool {
     let l = letter.to_ascii_uppercase();
     l.is_ascii_uppercase() && unsafe { GetLogicalDrives() } & (1 << (l as u32 - 'A' as u32)) != 0
 }
 
+#[cfg(not(windows))]
+pub fn letter_present(_letter: char) -> bool {
+    false
+}
+
 /// Lists drive letters. Volume info can stall on disconnected network / empty optical drives,
 /// so call this off the UI thread.
+#[cfg(windows)]
 pub fn list_drives() -> Vec<Drive> {
     list_drives_except(0)
 }
 
-fn list_drives_except(skip: u32) -> Vec<Drive> {
+#[cfg(not(windows))]
+pub fn list_drives() -> Vec<Drive> {
+    #[cfg(target_os = "linux")]
+    {
+        crate::platform::linux::list_mounts()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Vec::new()
+    }
+}
+
+#[cfg(windows)]
+mod win_drives {
+    use super::*;
+
+    pub(super) fn list_drives_except(skip: u32) -> Vec<Drive> {
     let mask = unsafe { GetLogicalDrives() } & !skip;
     let letters: Vec<(char, DriveKind)> = (0..26u32)
         .filter(|i| mask & (1 << i) != 0)
@@ -416,6 +458,60 @@ pub fn seek_penalty(path: &std::path::Path) -> Option<bool> {
         Some(d.IncursSeekPenalty)
     }
 }
+} // mod win_drives
+
+#[cfg(windows)]
+pub use win_drives::{
+    drive_mask, external_bus, is_network_path, is_removable, mapped_drives, mapped_label, seek_penalty, set_mapped_label,
+    share_label, share_of, slow_to_read,
+};
+#[cfg(windows)]
+use win_drives::list_drives_except;
+
+#[cfg(not(windows))]
+pub fn is_network_path(_p: &std::path::Path) -> bool {
+    false
+}
+#[cfg(not(windows))]
+pub fn is_removable(_path: &std::path::Path) -> bool {
+    false
+}
+#[cfg(not(windows))]
+pub fn slow_to_read(_path: &std::path::Path) -> bool {
+    false
+}
+#[cfg(not(windows))]
+pub fn drive_mask() -> u32 {
+    0
+}
+#[cfg(not(windows))]
+pub fn seek_penalty(_path: &std::path::Path) -> Option<bool> {
+    None
+}
+#[cfg(not(windows))]
+pub fn external_bus(_letter: char) -> bool {
+    false
+}
+#[cfg(not(windows))]
+pub fn mapped_drives() -> Vec<(char, String)> {
+    Vec::new()
+}
+#[cfg(not(windows))]
+pub fn share_label(_share: &str) -> Option<String> {
+    None
+}
+#[cfg(not(windows))]
+pub fn mapped_label(_share: &str) -> Option<String> {
+    None
+}
+#[cfg(not(windows))]
+pub fn set_mapped_label(_share: &str, _label: &str) -> std::io::Result<()> {
+    Ok(())
+}
+#[cfg(not(windows))]
+pub fn share_of(_letter: char) -> Option<String> {
+    None
+}
 
 /// How a disk is attached, as Windows' storage stack reports it (`STORAGE_BUS_TYPE`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -492,11 +588,17 @@ impl DiskKind {
 }
 
 /// What kind of disk `path` is on, from what Windows reports (no administrator rights).
+#[cfg(windows)]
 pub fn disk_kind(path: &std::path::Path) -> DiskKind {
     if is_network_path(path) || crate::localized::is_network(path) {
         return DiskKind::Network;
     }
     kind_from(&disk_info(path))
+}
+
+#[cfg(not(windows))]
+pub fn disk_kind(_path: &std::path::Path) -> DiskKind {
+    DiskKind::Unknown
 }
 
 /// The kind a [`DiskInfo`] stands for. A USB enclosure seldom passes a disk's seek penalty on: unknown there means a spinning disk.
@@ -530,9 +632,13 @@ mod disk_kind_tests {
     }
 }
 
-/// One `IOCTL_STORAGE_QUERY_PROPERTY` on the volume of drive letter `path` (opened with no access rights: a property query needs
-/// none), `input` in, the bytes Windows wrote out.
-fn storage_query(path: &std::path::Path, input: &[u8], out_len: usize) -> Option<Vec<u8>> {
+#[cfg(windows)]
+mod win_disk_info {
+    use super::*;
+
+    /// One `IOCTL_STORAGE_QUERY_PROPERTY` on the volume of drive letter `path` (opened with no access rights: a property query needs
+    /// none), `input` in, the bytes Windows wrote out.
+    fn storage_query(path: &std::path::Path, input: &[u8], out_len: usize) -> Option<Vec<u8>> {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::Storage::FileSystem::{CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
     use windows::Win32::System::IO::DeviceIoControl;
@@ -607,6 +713,15 @@ fn nvme_host_memory_buffer(path: &std::path::Path) -> Option<(u32, u32)> {
     let hmpre = u32_at(&d, data_at + 272)?;
     let hmmin = u32_at(&d, data_at + 276)?;
     Some((hmpre * 4, hmmin * 4))
+}
+} // mod win_disk_info
+
+#[cfg(windows)]
+pub use win_disk_info::disk_info;
+
+#[cfg(not(windows))]
+pub fn disk_info(_path: &std::path::Path) -> DiskInfo {
+    DiskInfo::default()
 }
 
 #[cfg(test)]

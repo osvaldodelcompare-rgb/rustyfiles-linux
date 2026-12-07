@@ -19,6 +19,7 @@
 
 pub mod beside;
 pub mod cli;
+#[cfg(windows)]
 pub mod dryrun;
 pub mod fakes;
 pub mod json;
@@ -32,7 +33,9 @@ pub mod tbctl;
 pub mod tbfakes;
 pub mod tbmodel;
 pub mod tbwork;
+#[cfg(windows)]
 pub mod win;
+#[cfg(windows)]
 pub mod winro;
 
 #[cfg(test)]

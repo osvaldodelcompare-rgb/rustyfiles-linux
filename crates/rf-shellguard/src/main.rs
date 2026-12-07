@@ -5,30 +5,49 @@
 
 #![windows_subsystem = "windows"]
 
+#[cfg(windows)]
 use std::io::Write;
+#[cfg(windows)]
 use std::process::ExitCode;
 
+#[cfg(windows)]
 use rf_shellguard::cli::{self, Mode};
+#[cfg(windows)]
 use rf_shellguard::fakes::{MemRegistry, NoHotkey, NullTaskbar, NullWorkAreas, new_rec};
+#[cfg(windows)]
 use rf_shellguard::runner::{RunConfig, run_guard};
+#[cfg(windows)]
 use rf_shellguard::statefile::{self, FsStore, ShellStateFile};
+#[cfg(windows)]
 use rf_shellguard::sys::{Clock, HostLaunch, HostLink, Hotkey, Registry, Sys, TaskbarVisibility, WorkAreas};
+#[cfg(windows)]
 use rf_shellguard::win::hotkey::RealHotkey;
+#[cfg(windows)]
 use rf_shellguard::win::link::RealLink;
+#[cfg(windows)]
 use rf_shellguard::win::procs::RealProcesses;
+#[cfg(windows)]
 use rf_shellguard::win::registry::RealRegistry;
+#[cfg(windows)]
 use rf_shellguard::win::session::{Names, RealSession, install_end_session_handler};
+#[cfg(windows)]
 use rf_shellguard::win::taskbar::RealTaskbar;
+#[cfg(windows)]
 use rf_shellguard::win::ui::RealUi;
+#[cfg(windows)]
 use rf_shellguard::win::workarea::RealWorkAreas;
+#[cfg(windows)]
 use rf_shellguard::win::{SystemClock, console};
+#[cfg(windows)]
 use rf_shellguard::{beside, dryrun, paths};
 
 /// A log file next to the state file, trimmed when it gets large. Failing to log never matters.
+#[cfg(windows)]
 struct Log {
     file: Option<std::fs::File>,
 }
 
+#[cfg(windows)]
 impl Log {
     fn open(dir: &std::path::Path) -> Log {
         let path = dir.join("shell-guard.log");
@@ -46,6 +65,7 @@ impl Log {
     }
 }
 
+#[cfg(windows)]
 fn main() -> ExitCode {
     let args = match cli::parse(std::env::args_os().skip(1)) {
         Ok(a) => a,
@@ -84,6 +104,7 @@ fn main() -> ExitCode {
     ExitCode::from(code.clamp(0, 255) as u8)
 }
 
+#[cfg(windows)]
 fn run_beside(args: &cli::Args, dir: &std::path::Path, pid: u32, log: &mut dyn FnMut(&str)) -> i32 {
     let mut registry = RealRegistry;
     let mut procs = RealProcesses::new(None);
@@ -110,6 +131,7 @@ fn run_beside(args: &cli::Args, dir: &std::path::Path, pid: u32, log: &mut dyn F
     beside::run_beside_linked(&mut sys, link.as_mut().map(|l| l as &mut dyn HostLink), pid, log)
 }
 
+#[cfg(windows)]
 fn run_shell(args: &cli::Args, dir: &std::path::Path, log: &mut dyn FnMut(&str)) -> i32 {
     let state = ShellStateFile::peek(&statefile::path_in(dir));
     let test = args.test_shell.is_some();
@@ -162,4 +184,9 @@ fn run_shell(args: &cli::Args, dir: &std::path::Path, log: &mut dyn FnMut(&str))
         ui: &mut ui,
     };
     run_guard(&mut sys, &cfg, log).exit_code
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("only available on Windows");
 }

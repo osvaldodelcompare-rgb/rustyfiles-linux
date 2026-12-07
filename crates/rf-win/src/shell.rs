@@ -3,21 +3,30 @@
 
 use std::path::Path;
 
+#[cfg(windows)]
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx};
+#[cfg(windows)]
 use windows::Win32::UI::Shell::{
     SEE_MASK_FLAG_NO_UI, SEE_MASK_INVOKEIDLIST, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
 };
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+#[cfg(windows)]
 use windows::core::PCWSTR;
 
+#[cfg(windows)]
 use crate::wide::wide;
 
 /// Initializes an STA on the current thread (idempotent; errors ignored when already initialized).
+#[cfg(windows)]
 pub fn ensure_com() {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     }
 }
+
+#[cfg(not(windows))]
+pub fn ensure_com() {}
 
 thread_local! {
     static UI_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -41,7 +50,11 @@ fn off_ui<R: Send>(f: impl FnOnce() -> R + Send) -> R {
     std::thread::scope(|s| s.spawn(f).join()).unwrap_or_else(|e| std::panic::resume_unwind(e))
 }
 
-fn exec(path: &Path, verb: Option<&str>, args: Option<&str>) -> anyhow::Result<()> {
+#[cfg(windows)]
+mod win_impl {
+    use super::*;
+
+    fn exec(path: &Path, verb: Option<&str>, args: Option<&str>) -> anyhow::Result<()> {
     off_ui(|| exec_here(path, verb, args))
 }
 
@@ -469,7 +482,72 @@ pub fn open_with_dialog(owner: windows::Win32::Foundation::HWND, path: &Path) ->
     Ok(())
 }
 
-#[cfg(test)]
+    #[cfg(test)]
+    mod tests_placeholder {}
+} // mod win_impl
+
+#[cfg(windows)]
+pub use win_impl::{
+    note_recent, notify_updated, open, open_terminal, open_terminal_admin, open_with, open_with_dialog, properties,
+    records_recent, resolve_shell_path, run_program, set_terminal, suppress_critical_error_dialogs,
+};
+
+#[cfg(not(windows))]
+mod posix {
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    pub fn open(path: &Path) -> anyhow::Result<()> {
+        crate::platform::open_file_default(path)
+    }
+
+    pub fn open_terminal(dir: &Path) -> anyhow::Result<()> {
+        crate::platform::reveal_in_terminal(dir)
+    }
+
+    pub fn open_terminal_admin(dir: &Path) -> anyhow::Result<()> {
+        open_terminal(dir)
+    }
+
+    pub fn run_program(program: &Path, args: &str, dir: Option<&Path>) -> anyhow::Result<()> {
+        let mut cmd = Command::new(program);
+        if !args.is_empty() {
+            cmd.args(args.split_whitespace());
+        }
+        if let Some(d) = dir {
+            cmd.current_dir(d);
+        }
+        cmd.spawn()?;
+        Ok(())
+    }
+
+    pub fn open_with(path: &Path) -> anyhow::Result<()> {
+        open(path)
+    }
+
+    pub fn properties(_path: &Path) -> anyhow::Result<()> {
+        anyhow::bail!("system properties dialog is not available on Linux")
+    }
+
+    pub fn note_recent(_path: &Path) {}
+    pub fn records_recent(_path: &Path) -> bool {
+        false
+    }
+    pub fn set_terminal(_program: &str) {}
+    pub fn resolve_shell_path(_s: &str) -> Option<PathBuf> {
+        None
+    }
+    pub fn suppress_critical_error_dialogs() {}
+    pub fn notify_updated(_dir: &Path) {}
+}
+
+#[cfg(not(windows))]
+pub use posix::{
+    note_recent, notify_updated, open, open_terminal, open_terminal_admin, open_with, properties, records_recent,
+    resolve_shell_path, run_program, set_terminal, suppress_critical_error_dialogs,
+};
+
+#[cfg(all(test, windows))]
 mod tests {
     use std::path::Path;
 

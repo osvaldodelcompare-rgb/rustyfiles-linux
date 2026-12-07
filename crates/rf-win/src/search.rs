@@ -11,15 +11,21 @@ use std::time::Duration;
 
 use crossbeam_channel::{RecvTimeoutError, Sender, unbounded};
 use rf_core::{Entry, attrs};
+#[cfg(windows)]
 use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, GetLastError};
+#[cfg(windows)]
 use windows::Win32::Storage::FileSystem::{
     FIND_FIRST_EX_LARGE_FETCH, FindClose, FindExInfoBasic, FindExSearchNameMatch, FindFirstFileExW, FindNextFileW,
     WIN32_FIND_DATAW,
 };
+#[cfg(windows)]
 use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
+#[cfg(windows)]
 use windows::core::PCWSTR;
 
+#[cfg(windows)]
 use crate::listing::to_entry;
+#[cfg(windows)]
 use crate::wide::long_path;
 
 const BATCH: usize = 200;
@@ -138,6 +144,7 @@ fn glob_match(p: &[char], n: &[char]) -> bool {
 }
 
 /// Enumerates `dir`, calling `f` per raw find record (including "." and ".."). Err = Win32 error code.
+#[cfg(windows)]
 pub(crate) fn for_each_raw(dir: &Path, mut f: impl FnMut(&WIN32_FIND_DATAW)) -> Result<(), u32> {
     let mut pattern = long_path(dir);
     pattern.pop();
@@ -193,6 +200,7 @@ fn walk<'s>(sc: &rayon::Scope<'s>, sh: &'s Shared<'s>, dir: PathBuf) {
     let mut batch: Vec<SearchHit> = Vec::new();
     let mut subdirs: Vec<PathBuf> = Vec::new();
     let mut count = 0usize;
+    #[cfg(windows)]
     let r = for_each_raw(&dir, |d| {
         if sh.stop.load(Ordering::Relaxed) {
             return;
@@ -217,11 +225,40 @@ fn walk<'s>(sc: &rayon::Scope<'s>, sh: &'s Shared<'s>, dir: PathBuf) {
             }
         }
     });
+    #[cfg(not(windows))]
+    let r = crate::listing::list_dir(&dir, 4096, &|| sh.stop.load(Ordering::Relaxed), &mut |entries| {
+        for entry in entries {
+            if sh.stop.load(Ordering::Relaxed) {
+                return;
+            }
+            count += 1;
+            let a = entry.attrs;
+            if a & attrs::HIDDEN != 0 && !sh.include_hidden {
+                continue;
+            }
+            if entry.is_dir() && a & attrs::REPARSE_POINT == 0 {
+                subdirs.push(dir.join(&*entry.name));
+            }
+            if sh.matcher.is_match(&entry.name) {
+                if sh.reserved.fetch_add(1, Ordering::Relaxed) >= sh.max {
+                    sh.stop.store(true, Ordering::Relaxed);
+                    return;
+                }
+                batch.push(SearchHit { path: dir.join(&*entry.name), entry });
+                if batch.len() >= BATCH {
+                    let _ = sh.tx.send(std::mem::take(&mut batch));
+                }
+            }
+        }
+    })
+    .map(|_| ())
+    .map_err(|_| 1u32);
     sh.dirs.fetch_add(1, Ordering::Relaxed);
     sh.entries.fetch_add(count, Ordering::Relaxed);
-    if let Err(code) = r {
-        if code != ERROR_ACCESS_DENIED.0 {
-            log::debug!("search: {} failed ({code})", dir.display());
+    if let Err(_code) = r {
+        #[cfg(windows)]
+        if _code != ERROR_ACCESS_DENIED.0 {
+            log::debug!("search: {} failed ({_code})", dir.display());
         }
         sh.skipped.fetch_add(1, Ordering::Relaxed);
     }
@@ -255,11 +292,14 @@ pub fn search(
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
         .thread_name(|i| format!("rf-search-{i}"))
-        .start_handler(|_| unsafe {
-            // Below-normal CPU priority (the UI thread always wins). Not background mode: that
-            // also drops the I/O priority to the floor, and the walk crawled at ~30 000
-            // entries a second.
-            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+        .start_handler(|_| {
+            #[cfg(windows)]
+            unsafe {
+                // Below-normal CPU priority (the UI thread always wins). Not background mode: that
+                // also drops the I/O priority to the floor, and the walk crawled at ~30 000
+                // entries a second.
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+            }
         })
         .build()?;
 

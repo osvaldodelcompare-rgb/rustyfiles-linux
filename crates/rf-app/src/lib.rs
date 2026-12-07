@@ -1,121 +1,232 @@
 //! rustyfiles ve DirectLook'un ortak kodu; iki program da bu kütüphaneyi kullanır.
 
+#[cfg(windows)]
 mod actions;
+#[cfg(windows)]
 mod admin_helper;
+#[cfg(windows)]
 mod torrent_choice;
+#[cfg(windows)]
 mod state_api;
+#[cfg(windows)]
 mod convert_cli;
+#[cfg(windows)]
 mod aliases;
+#[cfg(windows)]
 mod app_icon;
+#[cfg(windows)]
 mod background;
+#[cfg(windows)]
 mod cut_marks;
+#[cfg(windows)]
 pub mod bench;
+#[cfg(windows)]
 mod fast_start;
+#[cfg(windows)]
 mod bench_view;
 mod brand;
+#[cfg(windows)]
 mod settings_transfer;
+#[cfg(windows)]
 mod donate;
+#[cfg(windows)]
 mod ferry;
+#[cfg(windows)]
 mod addons;
+#[cfg(windows)]
 mod addons_page;
+#[cfg(windows)]
 mod hyperdownload;
+#[cfg(windows)]
 mod hd_history;
+#[cfg(windows)]
 mod downloads_view;
+#[cfg(windows)]
 mod archive_view;
+#[cfg(windows)]
 mod bookmarks;
+#[cfg(windows)]
 mod bulk_rename;
 mod calc;
+#[cfg(windows)]
 mod command_palette;
+#[cfg(windows)]
 mod conflict_dialog;
+#[cfg(windows)]
 mod ctx_menu;
+#[cfg(windows)]
 mod disk_usage;
+#[cfg(windows)]
 pub mod dock;
+#[cfg(windows)]
 mod desktop_page;
+#[cfg(windows)]
 mod dock_page;
+#[cfg(windows)]
 mod fluent_menu;
+#[cfg(windows)]
 mod flyout;
+#[cfg(windows)]
 mod glass;
+#[cfg(windows)]
 mod glass_watch;
+#[cfg(windows)]
 mod liquid;
+#[cfg(windows)]
 mod layout_panel;
+#[cfg(windows)]
 mod git_ui;
+#[cfg(windows)]
 mod prompt;
+#[cfg(windows)]
 mod text_menu;
+#[cfg(windows)]
 mod prop_chooser;
+#[cfg(windows)]
 mod hash_panel;
+#[cfg(windows)]
 mod i18n;
 mod i18n_en;
+#[cfg(windows)]
 mod folder_history;
+#[cfg(windows)]
 mod folder_view;
+#[cfg(windows)]
 mod icons;
+#[cfg(windows)]
 mod icon_theme;
+#[cfg(windows)]
 mod keymap_editor;
+#[cfg(windows)]
 mod last_window;
+#[cfg(windows)]
 mod logfile;
+#[cfg(windows)]
 mod layouts;
+#[cfg(windows)]
 pub mod look;
+#[cfg(windows)]
 mod image_cache;
+#[cfg(windows)]
 pub mod video_thumb;
+#[cfg(windows)]
 mod video_thumb_helper;
+#[cfg(windows)]
 mod installer;
+#[cfg(windows)]
 mod open_rules_page;
+#[cfg(windows)]
 mod ops;
+#[cfg(windows)]
 mod multi_rename;
+#[cfg(windows)]
 mod organizer;
+#[cfg(windows)]
 mod picker;
+#[cfg(windows)]
 mod nav_touch;
 mod ui_stall;
+#[cfg(windows)]
 mod places;
+#[cfg(windows)]
 mod settings;
+#[cfg(windows)]
 mod settings_merge;
+#[cfg(windows)]
 mod shellless;
+#[cfg(windows)]
 pub mod shell;
+#[cfg(windows)]
 mod snip;
+#[cfg(windows)]
 mod shell_view;
+#[cfg(windows)]
 mod select_box;
+#[cfg(windows)]
 mod settings_nav;
+#[cfg(windows)]
 mod settings_related;
+#[cfg(windows)]
 mod suggest;
+#[cfg(windows)]
 mod settings_view;
+#[cfg(windows)]
 mod share;
+#[cfg(windows)]
 mod taskbar_preview;
+#[cfg(windows)]
 mod update_splash;
+#[cfg(windows)]
 mod shelf_view;
+#[cfg(windows)]
 mod status_center;
+#[cfg(windows)]
 mod transfer_view;
+#[cfg(windows)]
 mod tags;
+#[cfg(windows)]
 mod undo;
+#[cfg(windows)]
 mod preview;
+#[cfg(windows)]
 mod preview_trace;
+#[cfg(windows)]
 mod program_launch;
+#[cfg(windows)]
 mod properties_view;
+#[cfg(windows)]
 mod quick_commands;
+#[cfg(windows)]
 mod quick_search;
+#[cfg(windows)]
 mod quicklook;
+#[cfg(windows)]
 mod run_names;
+#[cfg(windows)]
 mod settings_rows;
+#[cfg(windows)]
 mod search_kinds;
+#[cfg(windows)]
 mod search_pipe;
+#[cfg(windows)]
 mod hotkey_field;
+#[cfg(windows)]
 mod recycle_settings_view;
+#[cfg(windows)]
 mod recycle_text;
+#[cfg(windows)]
 mod recycle_view;
 mod rtl;
+#[cfg(windows)]
 pub(crate) mod toolbar_layout;
+#[cfg(windows)]
 mod theme;
+#[cfg(windows)]
 mod themes;
+#[cfg(windows)]
 mod thumb_cache;
+#[cfg(windows)]
 mod workspace;
 
+/// The Linux front end over the cross-platform half of `rf-win`.
+#[cfg(not(windows))]
+mod linux_ui;
+
+#[cfg(windows)]
 use std::path::PathBuf;
 
+#[cfg(windows)]
 use gpui_kit::component::TitleBar;
+#[cfg(windows)]
 use gpui_kit::*;
+#[cfg(windows)]
 use rf_core::Location;
 
+#[cfg(windows)]
 use crate::workspace::Workspace;
 
 /// Restores the window on its original display, even when displays use different scales.
+#[cfg(windows)]
 fn restored_bounds(cx: &App) -> Option<(WindowBounds, Option<DisplayId>)> {
     let prefs = cx.global::<settings::Settings>();
     let values @ [x, y, w, h, max] = prefs.window?;
@@ -145,6 +256,7 @@ fn restored_bounds(cx: &App) -> Option<(WindowBounds, Option<DisplayId>)> {
 /// WHY (issue 176: "the RustyFiles window can only be resized from the top"): the first window was 1280 x 800 whatever the screen,
 /// so on a 1366 x 768 screen (or a larger one at a larger scale) its edges lay beyond the screen and under the taskbar, where they
 /// cannot be grabbed.
+#[cfg(windows)]
 fn on_primary(want: Size<Pixels>, cx: &App) -> Bounds<Pixels> {
     match cx.primary_display() {
         Some(d) => fit_window_bounds(want, None, d.visible_bounds()),
@@ -152,6 +264,7 @@ fn on_primary(want: Size<Pixels>, cx: &App) -> Bounds<Pixels> {
     }
 }
 
+#[cfg(windows)]
 fn fit_window_bounds(size: Size<Pixels>, origin: Option<Point<Pixels>>, area: Bounds<Pixels>) -> Bounds<Pixels> {
     let size = gpui_kit::size(size.width.min(area.size.width), size.height.min(area.size.height));
     let center = area.center() - point(size.width / 2., size.height / 2.);
@@ -159,6 +272,7 @@ fn fit_window_bounds(size: Size<Pixels>, origin: Option<Point<Pixels>>, area: Bo
     Bounds::new(origin, size)
 }
 
+#[cfg(windows)]
 #[cfg(test)]
 mod placement_tests {
     use super::fit_window_bounds;
@@ -177,6 +291,7 @@ mod placement_tests {
 }
 
 /// Panics are written to %APPDATA%\rustyfiles\crash.log (the app has no console in release).
+#[cfg(windows)]
 pub(crate) fn install_panic_log() {
     let prev = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -200,12 +315,16 @@ pub(crate) fn install_panic_log() {
 }
 
 /// Whether rustyfiles is registered as the default file manager (HKCU).
+#[cfg(windows)]
 pub static DEFAULT_FM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// rustyfiles answers other apps' Open/Save dialogs (registry state, read off the UI thread).
+#[cfg(windows)]
 pub static FILE_DIALOGS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// What [`dialog_registration`] does with the Open/Save dialog registration.
+#[cfg(windows)]
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg(windows)]
 pub(crate) enum DialogReg {
     /// Leave it on or off, but while it is on, point it at this build's copy (start-up, after an update).
     Follow,
@@ -221,6 +340,7 @@ pub(crate) enum DialogReg {
 /// the copy registered now is never deleted, all of it runs under a lock every rustyfiles process takes (two builds starting
 /// together, as at an update, deleted each other's copy), and a registration of ours whose DLL is gone, with no copy to point it at
 /// instead, is removed. Returns whether the registration changed.
+#[cfg(windows)]
 pub(crate) fn dialog_registration(mode: DialogReg) -> anyhow::Result<bool> {
     use rf_win::dialog_reg as reg;
     let root = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or_else(|| anyhow::anyhow!("no LOCALAPPDATA"))?).join("rustyfiles").join("dialog");
@@ -253,6 +373,7 @@ pub(crate) fn dialog_registration(mode: DialogReg) -> anyhow::Result<bool> {
 
 /// Deletes the copies under `root` except those in `keep` (one registered now: another build may have just registered it). A copy
 /// whose DLL an app has loaded stays whole, so the loaded DLL still finds rustyfiles-exe.txt.
+#[cfg(windows)]
 fn delete_old_copies(root: &std::path::Path, keep: &[PathBuf]) {
     let same = |a: &std::path::Path, b: &std::path::Path| a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy());
     let Ok(rd) = std::fs::read_dir(root) else { return };
@@ -268,6 +389,7 @@ fn delete_old_copies(root: &std::path::Path, keep: &[PathBuf]) {
     }
 }
 
+#[cfg(windows)]
 #[cfg(test)]
 mod dialog_copy_tests {
     use std::os::windows::fs::OpenOptionsExt as _;
@@ -298,6 +420,7 @@ mod dialog_copy_tests {
 }
 
 /// This build's copy of the dialog DLL under `root` (made when missing), with `rustyfiles-exe.txt` beside it.
+#[cfg(windows)]
 fn dialog_copy(root: &std::path::Path) -> Option<String> {
     let exe = std::env::current_exe().ok()?;
     let src = exe.with_file_name(rf_win::dialog_reg::DLL_NAME);
@@ -318,8 +441,10 @@ fn dialog_copy(root: &std::path::Path) -> Option<String> {
 
 /// A lock across processes: a file held open with no sharing. Waits up to three seconds for it, then goes on without it (better
 /// than never registering).
+#[cfg(windows)]
 struct FileLock(#[allow(dead_code)] Option<std::fs::File>);
 
+#[cfg(windows)]
 impl FileLock {
     fn take(path: &std::path::Path) -> FileLock {
         use std::os::windows::fs::OpenOptionsExt as _;
@@ -337,6 +462,7 @@ impl FileLock {
 /// app packages may read it; LocalAppData gives them no access, and the failed load makes the
 /// picker fail (Snipping Tool crashed on Save as). Read and execute for ALL APPLICATION PACKAGES
 /// and ALL RESTRICTED APPLICATION PACKAGES, inherited by the files copied in after.
+#[cfg(windows)]
 fn grant_app_packages(dir: &std::path::Path) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -349,6 +475,7 @@ fn grant_app_packages(dir: &std::path::Path) {
         .status();
 }
 
+#[cfg(windows)]
 #[cfg(test)]
 mod grant_tests {
     #[test]
@@ -373,6 +500,7 @@ mod grant_tests {
 }
 
 /// Opens a rustyfiles window. `start = None` restores the session (first window) or opens Home.
+#[cfg(windows)]
 pub fn open_main_window(
     start: Option<Location>,
     ipc: Option<futures::channel::mpsc::UnboundedReceiver<String>>,
@@ -383,6 +511,7 @@ pub fn open_main_window(
 }
 
 /// [`open_main_window`], saying whether the window was made (a second launch waits for that answer: see `rf_win::handover`).
+#[cfg(windows)]
 pub fn open_main_window_made(
     start: Option<Location>,
     ipc: Option<futures::channel::mpsc::UnboundedReceiver<String>>,
@@ -402,12 +531,14 @@ pub fn open_main_window_made(
 /// (`rf_win::handover`). Here the window is taken to the front with the sequence the Dock's window switcher uses
 /// (`rf_win::switcher::activate`): the plain call, then the thread-input route, and a flash of its taskbar button when Windows
 /// still refuses. No key is sent.
+#[cfg(windows)]
 pub fn open_main_window_in_front(start: Option<Location>, cx: &mut App) -> Option<rf_win::switcher::activate::Outcome> {
     open_main_window_in_front_at(start, None, cx)
 }
 
 /// [`open_main_window_in_front`] at explicit `bounds` (issue 658: "Open in New Window" from Save/Open
 /// modals and workspace actions must transfer both Win32 foreground and GPUI focus to the new window).
+#[cfg(windows)]
 pub fn open_main_window_in_front_at(
     start: Option<Location>,
     bounds: Option<WindowBounds>,
@@ -432,6 +563,7 @@ pub fn open_main_window_in_front_at(
     Some(outcome)
 }
 
+#[cfg(windows)]
 fn open_main_window_handle(
     start: Option<Location>,
     ipc: Option<futures::channel::mpsc::UnboundedReceiver<String>>,
@@ -464,6 +596,7 @@ fn open_main_window_handle(
 
 /// Quits now, or once running copy/move/delete operations finish (closing the window must not
 /// cut a copy in half). A window opened meanwhile (second launch) cancels the quit.
+#[cfg(windows)]
 pub(crate) fn quit_when_idle(cx: &mut App) {
     // (an app or file the quick search is still starting counts as running work)
     let running = |cx: &App| cx.try_global::<status_center::OpsGlobal>().map_or(0, |g| g.0.read(cx).running()) + quick_search::launching();
@@ -493,6 +626,7 @@ pub(crate) fn quit_when_idle(cx: &mut App) {
 
 /// The session/placement save on window close runs on a helper thread; write once more here,
 /// synchronously, so quitting cannot cut it off (a small file, only at exit).
+#[cfg(windows)]
 fn save_and_quit(cx: &mut App) {
     // The quit and a second launch's request meet here (GitHub issue 15): a request that was taken and is not acted on yet stops the
     // quit (it opens a window, and that keeps the process); once the quit goes ahead, requests are refused with `leaving` and the
@@ -526,6 +660,7 @@ fn save_and_quit(cx: &mut App) {
 /// After an eject that failed: what rustyfiles' own processes hold open on the drive, into the log (`rf_win::holders`, issue 622:
 /// "the drive is in use" through three versions, with nothing saying by what). On a thread of its own, so that neither the
 /// interface nor the eject waits for it.
+#[cfg(windows)]
 pub(crate) fn log_drive_holders(letter: char) {
     let _ = std::thread::Builder::new().name("drive-holders".into()).spawn(move || {
         let held = rf_win::holders::own_handles_on(letter);
@@ -539,12 +674,14 @@ pub(crate) fn log_drive_holders(letter: char) {
 }
 
 /// The variable a restarted rustyfiles is started with: the process id of the one that is ending (see [`restart`]).
+#[cfg(windows)]
 const AFTER_EXIT_ENV: &str = "RUSTYFILES_AFTER_EXIT";
 
 /// Restarts rustyfiles: DirectLook and the dock are asked to stop, a new rustyfiles is started that waits for this one to end, and
 /// this one quits the usual way (settings and session written). The new one opens its last session and brings the dock and
 /// DirectLook back as the settings say. WHY (after a morning where the dock came up empty): there was no way to start everything afresh short of ending the processes by
 /// hand. Ctrl+Alt+Shift+R and the command palette.
+#[cfg(windows)]
 pub(crate) fn restart(cx: &mut App) {
     let Ok(me) = std::env::current_exe() else { return };
     let pid = std::process::id().to_string();
@@ -571,6 +708,7 @@ pub(crate) fn restart(cx: &mut App) {
 
 /// A restarted rustyfiles: waits (up to ten seconds) for the one that started it to end, so that it does not hand its start to
 /// that one as a second launch does.
+#[cfg(windows)]
 fn wait_for_the_old_one() {
     let Some(pid) = std::env::var(AFTER_EXIT_ENV).ok().and_then(|p| p.trim().parse::<u32>().ok()) else { return };
     // (not inherited by what this process starts)
@@ -587,6 +725,7 @@ fn wait_for_the_old_one() {
 
 /// The file a command line asks to be shown selected: Explorer's `/select,<file>` (or `-select,`, and `/select, <file>` with the path as
 /// the next argument), or `--select <file>` / `--select=<file>` (issue 848). Quotes and spaces around the path are dropped.
+#[cfg(windows)]
 fn select_arg(args: &[String]) -> Option<String> {
     let clean = |s: &str| Some(s.trim().trim_matches('"').to_string()).filter(|s| !s.is_empty());
     let first = args.first()?;
@@ -609,6 +748,7 @@ fn select_arg(args: &[String]) -> Option<String> {
 /// the patch unused: cargo only warns, builds the registry's layer, and everything the fork adds (drawing on demand, the drag and
 /// drop fixes, the hybrid renderer) is gone without an error. That happened in a sibling project (rustyeq, 2026-12-04: a minimized
 /// window repainted for every screen refresh). gpui-kit is pinned in the root Cargo.toml for this; the test is the second lock.
+#[cfg(windows)]
 #[cfg(test)]
 mod fork_tests {
     #[test]
@@ -629,6 +769,7 @@ mod fork_tests {
     }
 }
 
+#[cfg(windows)]
 #[cfg(test)]
 mod select_arg_tests {
     fn sel(args: &[&str]) -> Option<String> {
@@ -652,6 +793,7 @@ mod select_arg_tests {
 }
 
 /// `Path::is_dir` with a time limit (it can block for the SMB timeout on an offline share).
+#[cfg(windows)]
 pub(crate) fn is_dir_bounded(p: PathBuf, limit: std::time::Duration) -> Option<bool> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -662,6 +804,7 @@ pub(crate) fn is_dir_bounded(p: PathBuf, limit: std::time::Duration) -> Option<b
 
 /// A shell namespace argument resolved to a folder we list ourselves that is not on the file
 /// system (see `rf_win::shellfolder::browsable`), within `limit`.
+#[cfg(windows)]
 fn shell_place_bounded(arg: &str, limit: std::time::Duration) -> Option<rf_win::shellfolder::Place> {
     let (tx, rx) = std::sync::mpsc::channel();
     let arg = arg.to_string();
@@ -674,6 +817,7 @@ fn shell_place_bounded(arg: &str, limit: std::time::Duration) -> Option<rf_win::
 /// rustyfiles'ın girişi.
 /// Start-up timing (`RUSTYFILES_TRACE_START=1`, logged at info): milliseconds since the process
 /// was created, at the steps before the first window.
+#[cfg(windows)]
 pub(crate) fn start_mark(step: &str) {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if *ON.get_or_init(|| std::env::var_os("RUSTYFILES_TRACE_START").is_some()) {
@@ -681,6 +825,7 @@ pub(crate) fn start_mark(step: &str) {
     }
 }
 
+#[cfg(windows)]
 pub fn main() {
     start_mark("main");
     wait_for_the_old_one();
@@ -1260,4 +1405,12 @@ pub fn main() {
     rf_win::handover::trace("main: event loop ended");
     // (the host's process says why it ended when no earlier line did)
     shell::exits::after_run();
+}
+
+/// On Linux the same GPUI stack opens the cross-platform window in [`linux_ui`]; the
+/// Windows-only services it does not have (the shell/dock host, the dialog DLL, the
+/// updater, UAC) stay behind `#[cfg(windows)]`.
+#[cfg(not(windows))]
+pub fn main() {
+    linux_ui::main();
 }

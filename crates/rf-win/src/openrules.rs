@@ -58,6 +58,7 @@ pub fn open(path: &Path) -> anyhow::Result<Opened> {
 /// files in this order, so its Previous and Next walk the folder as the list does (`neighbours`, issue 70).
 pub fn open_in_order(path: &Path, key: rf_core::sort::SortKey, ascending: bool) -> anyhow::Result<Opened> {
     let Some(program) = default_for(path, &rules(), |p| p.is_dir()) else {
+        #[cfg(windows)]
         if crate::neighbours::opens_in_packaged_app(path) {
             match crate::neighbours::launch(path, crate::neighbours::sort_property(key), ascending) {
                 Ok(()) => return Ok(Opened::Default),

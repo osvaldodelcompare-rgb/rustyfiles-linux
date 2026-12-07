@@ -35,7 +35,10 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use rf_core::attrs;
 
+#[cfg(windows)]
 use crate::search::{Matcher, for_each_raw};
+#[cfg(not(windows))]
+use crate::search::Matcher;
 
 const NONE: u32 = u32::MAX;
 const DIR: u8 = 1;
@@ -301,6 +304,7 @@ struct Listing {
 /// Lists `dir`: every entry but `.` and `..`, with its file id (what the change journal knows a
 /// folder by). Read with `GetFileInformationByHandleEx` in 64 KB batches; where that isn't
 /// available (some network or FAT volumes), `FindFirstFileEx` without ids.
+#[cfg(windows)]
 fn list(dir: &Path) -> Listing {
     let mut out = Listing { names: Vec::new(), lens: Vec::new(), flags: Vec::new(), ids: Vec::new() };
     let mut push = |name: &[u16], attrs: u32, tag: u32, id: u64| {
@@ -319,6 +323,34 @@ fn list(dir: &Path) -> Listing {
             let end = n.iter().position(|&c| c == 0).unwrap_or(n.len());
             push(&n[..end], d.dwFileAttributes, d.dwReserved0, 0);
         });
+    }
+    out
+}
+
+#[cfg(not(windows))]
+fn list(dir: &Path) -> Listing {
+    let mut out = Listing { names: Vec::new(), lens: Vec::new(), flags: Vec::new(), ids: Vec::new() };
+    let Ok(rd) = std::fs::read_dir(dir) else { return out };
+    for de in rd.flatten() {
+        let name = de.file_name();
+        let s = name.to_string_lossy();
+        let Ok(ft) = de.file_type() else { continue };
+        let mut f = 0u8;
+        if ft.is_dir() {
+            f |= DIR;
+        }
+        if ft.is_symlink() {
+            f |= REPARSE;
+        }
+        if s.starts_with('.') {
+            f |= HIDDEN;
+        }
+        let bytes = s.as_bytes();
+        let take = bytes.len().min(u16::MAX as usize);
+        out.names.extend_from_slice(&bytes[..take]);
+        out.lens.push(take as u16);
+        out.flags.push(f);
+        out.ids.push(0);
     }
     out
 }
@@ -421,6 +453,7 @@ pub fn refresh_locked(lock: &parking_lot::RwLock<Option<Index>>, dirs: &[PathBuf
 }
 
 /// [`Index::catch_up`] on a shared index, the same way as [`refresh_locked`].
+#[cfg(windows)]
 pub fn catch_up_locked(lock: &parking_lot::RwLock<Option<Index>>, cancel: &AtomicBool) -> Result<usize, crate::usn::Gap> {
     let (root, (id, from)) = {
         let g = lock.read();
@@ -453,6 +486,7 @@ pub fn catch_up_locked(lock: &parking_lot::RwLock<Option<Index>>, cancel: &Atomi
 /// used before carries no tag (issue 885: without one, a cloud folder and a junction are
 /// indistinguishable and the walk could enter neither), and where this class is not supported
 /// (some network or FAT volumes) `list` falls back to `FindFirstFileEx`, which has the tag.
+#[cfg(windows)]
 fn list_with_ids(dir: &Path, push: &mut impl FnMut(&[u16], u32, u32, u64)) -> Option<()> {
     use windows::Win32::Foundation::{CloseHandle, GENERIC_READ};
     use windows::Win32::Storage::FileSystem::{
@@ -506,7 +540,7 @@ struct Build<'a> {
 /// itself. They hold most of a drive's entries (a developer's user folder: 7 million, most of
 /// them under AppData, node_modules and build caches) and are rarely searched; a search started
 /// inside one walks the disk as before.
-const SKIP_NAMES: &[&str] = &["appdata", "node_modules", ".git", "$recycle.bin", "system volume information", "__pycache__", ".cargo", ".rustup", ".gradle", ".nuget"];
+const SKIP_NAMES: &[&str] = &["appdata", "node_modules", ".git", "$recycle.bin", "system volume information", "__pycache__", ".cargo", ".rustup", ".gradle", ".nuget", "target"];
 
 /// Folders the user left out (Settings → Search, or a folder's context menu), lowercase.
 static USER_SKIP: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
@@ -540,6 +574,20 @@ fn skipped_by_rule(dir: &Path) -> bool {
             if user.iter().any(|u| *u == full) {
                 return true;
             }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let s = dir.to_string_lossy();
+        if matches!(s.as_ref(), "/proc" | "/sys" | "/dev" | "/run" | "/tmp" | "/var/cache")
+            || s.starts_with("/proc/")
+            || s.starts_with("/sys/")
+            || s.starts_with("/dev/")
+            || s.starts_with("/run/")
+            || s.starts_with("/tmp/")
+            || s.starts_with("/var/cache/")
+        {
+            return true;
         }
     }
     name == "windows" && std::env::var_os("WINDIR").is_some_and(|w| Path::new(&w).eq(dir) || w.to_string_lossy().eq_ignore_ascii_case(&dir.to_string_lossy()))
@@ -592,9 +640,12 @@ fn pool(spinning: bool) -> rayon::ThreadPool {
     rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
         .thread_name(|i| format!("rf-index-{i}"))
-        .start_handler(move |_| unsafe {
-            use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN, THREAD_PRIORITY_BELOW_NORMAL};
-            let _ = SetThreadPriority(GetCurrentThread(), if spinning { THREAD_MODE_BACKGROUND_BEGIN } else { THREAD_PRIORITY_BELOW_NORMAL });
+        .start_handler(move |_| {
+            #[cfg(windows)]
+            unsafe {
+                use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN, THREAD_PRIORITY_BELOW_NORMAL};
+                let _ = SetThreadPriority(GetCurrentThread(), if spinning { THREAD_MODE_BACKGROUND_BEGIN } else { THREAD_PRIORITY_BELOW_NORMAL });
+            }
         })
         .build()
         .expect("index thread pool")
@@ -655,7 +706,10 @@ impl Index {
     /// Walks `root` (blocking; `cancel` stops it, returning what was found so far).
     pub fn build(root: &Path, cancel: &AtomicBool) -> Index {
         // the journal position before walking: whatever changes during the walk is read again
+        #[cfg(windows)]
         let journal = crate::usn::query(root).map(|j| (j.id, j.next));
+        #[cfg(not(windows))]
+        let journal = None;
         let next = AtomicU32::new(1);
         let chunks = Mutex::new(Vec::new());
         let mut table = Names::new();
@@ -688,6 +742,7 @@ impl Index {
                 ix.frn.insert(frn, c.base + k);
             }
         }
+        #[cfg(windows)]
         if let Some(root_id) = crate::usn::file_id(root) {
             ix.frn.insert(root_id, 0);
         }
@@ -706,6 +761,7 @@ impl Index {
     /// Left out besides what a walk leaves out: the file system's own files (`$MFT`, `$Extend` and what is in it; records below 16), which
     /// listing a folder does not show either. Reparse points (junctions, links) are listed but not followed, as by the walk; the MFT
     /// knows nothing below them anyway.
+    #[cfg(windows)]
     pub fn from_mft(root: &Path, t: &crate::mft::Table, journal: Option<(u64, i64)>, cancel: &AtomicBool) -> Index {
         const ROOT_RECORD: u32 = 5;
         const FIRST_USER_RECORD: u32 = 16;
@@ -1135,6 +1191,7 @@ impl Index {
     /// Brings a loaded index up to date from the volume's change journal: the folders that
     /// changed since it was saved are listed again. `Err` when the journal can't tell (another
     /// journal, records dropped, too much changed, no journal): walk again then.
+    #[cfg(windows)]
     pub fn catch_up(&mut self, cancel: &AtomicBool) -> Result<usize, crate::usn::Gap> {
         let (id, from) = self.journal.ok_or(crate::usn::Gap::Lost)?;
         let (frns, next) = crate::usn::changed_folders(&self.root, id, from, 200_000)?;

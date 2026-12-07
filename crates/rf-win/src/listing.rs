@@ -1,16 +1,21 @@
 use std::path::Path;
 
+#[cfg(windows)]
 use rf_core::format::filetime_to_unix_ms;
 use rf_core::{Entry, EntryKind, attrs};
+#[cfg(windows)]
 use windows::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, ERROR_PATH_NOT_FOUND, GetLastError,
 };
+#[cfg(windows)]
 use windows::Win32::Storage::FileSystem::{
     FIND_FIRST_EX_LARGE_FETCH, FindClose, FindExInfoBasic, FindExSearchLimitToDirectories, FindExSearchNameMatch, FindFirstFileExW,
     FindNextFileW, WIN32_FIND_DATAW,
 };
+#[cfg(windows)]
 use windows::core::PCWSTR;
 
+#[cfg(windows)]
 use crate::wide::{from_wide, long_path};
 
 #[derive(Debug, thiserror::Error)]
@@ -38,6 +43,7 @@ pub enum ListError {
 /// to `on_batch` in chunks so the UI can show the first items immediately.
 ///
 /// `cancelled` is polled between batches; return early when the user navigated away.
+#[cfg(windows)]
 pub fn list_dir(
     dir: &Path,
     batch_size: usize,
@@ -127,6 +133,7 @@ pub fn list_dir(
 /// tree then shows no arrow on it, as Explorer's, discussion 1232), `None` when it can't be told (no access, gone, a name the call
 /// refuses). Stops at the first folder it meets; `FindExSearchLimitToDirectories` only lets the file system skip files where it
 /// can, so every entry is still looked at.
+#[cfg(windows)]
 pub fn has_subfolder(dir: &Path) -> Option<bool> {
     let mut pattern = long_path(&dir.join("*"));
     if pattern.last() != Some(&0) {
@@ -159,6 +166,7 @@ pub fn has_subfolder(dir: &Path) -> Option<bool> {
 /// The entry `name` in `dir` as [`list_dir`] would list it (the same source, the same fields):
 /// `Ok(None)` when there is no such entry (deleted, renamed away), `Err` when it can't be told
 /// (no access, the folder itself gone…). The name comes back as the disk spells it.
+#[cfg(windows)]
 pub fn stat_entry(dir: &Path, name: &str) -> Result<Option<Entry>, ListError> {
     if name.is_empty() || name.contains(['*', '?', '\\', '/']) {
         return Err(ListError::InvalidName);
@@ -191,6 +199,7 @@ pub fn stat_entry(dir: &Path, name: &str) -> Result<Option<Entry>, ListError> {
     Ok(Some(e))
 }
 
+#[cfg(windows)]
 pub(crate) fn to_entry(d: &WIN32_FIND_DATAW) -> Option<Entry> {
     let name = from_wide(&d.cFileName);
     if name == "." || name == ".." {
@@ -214,11 +223,123 @@ pub(crate) fn to_entry(d: &WIN32_FIND_DATAW) -> Option<Entry> {
 }
 
 /// The reparse tags of a symbolic link and of a junction (or a volume mount point): the ones Explorer marks with its arrow.
+#[cfg(windows)]
 fn is_link_tag(tag: u32) -> bool {
     const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
     const IO_REPARSE_TAG_SYMLINK: u32 = 0xA000_000C;
     matches!(tag, IO_REPARSE_TAG_MOUNT_POINT | IO_REPARSE_TAG_SYMLINK)
 }
+
+#[cfg(not(windows))]
+mod posix {
+    use std::io::ErrorKind;
+    use std::path::Path;
+    use std::time::UNIX_EPOCH;
+
+    use rf_core::{Entry, EntryKind, attrs};
+
+    use super::ListError;
+
+    fn map_io_err(e: std::io::Error) -> ListError {
+        match e.kind() {
+            ErrorKind::NotFound => ListError::NotFound,
+            ErrorKind::PermissionDenied => ListError::AccessDenied,
+            ErrorKind::InvalidInput => ListError::InvalidName,
+            _ => ListError::Os(e.raw_os_error().unwrap_or(0) as u32),
+        }
+    }
+
+    fn sys_time_ms(t: std::io::Result<std::time::SystemTime>) -> i64 {
+        let Ok(t) = t else { return 0 };
+        match t.duration_since(UNIX_EPOCH) {
+            Ok(d) => d.as_millis() as i64,
+            Err(e) => -(e.duration().as_millis() as i64),
+        }
+    }
+
+    fn meta_to_entry(path: &Path, name: &str, lmeta: &std::fs::Metadata) -> Entry {
+        let is_link = lmeta.file_type().is_symlink();
+        let target_meta = if is_link { std::fs::metadata(path).ok() } else { None };
+        let eff = target_meta.as_ref().unwrap_or(lmeta);
+        let is_dir = eff.is_dir();
+        let kind = if is_dir { EntryKind::Dir } else { EntryKind::File };
+        let mut a = 0u32;
+        if is_dir {
+            a |= attrs::DIRECTORY;
+        }
+        if is_link {
+            a |= attrs::REPARSE_POINT;
+        }
+        if name.starts_with('.') {
+            a |= attrs::HIDDEN;
+        }
+        if eff.permissions().readonly() {
+            a |= attrs::READONLY;
+        }
+        let size = if is_dir { 0 } else { eff.len() };
+        let mut e = Entry::new(name, kind, size, sys_time_ms(eff.modified()), sys_time_ms(eff.created()), a);
+        e.link = is_link;
+        e
+    }
+
+    pub fn list_dir(
+        dir: &Path,
+        batch_size: usize,
+        cancelled: &dyn Fn() -> bool,
+        on_batch: &mut dyn FnMut(Vec<Entry>),
+    ) -> Result<usize, ListError> {
+        let rd = std::fs::read_dir(dir).map_err(map_io_err)?;
+        let mut total = 0usize;
+        let mut batch = Vec::with_capacity(batch_size.min(4096));
+        for item in rd {
+            if cancelled() {
+                return Err(ListError::Cancelled);
+            }
+            let Ok(de) = item else { continue };
+            let name = de.file_name().to_string_lossy().into_owned();
+            let path = de.path();
+            let Ok(lmeta) = std::fs::symlink_metadata(&path) else { continue };
+            batch.push(meta_to_entry(&path, &name, &lmeta));
+            if batch.len() >= batch_size {
+                total += batch.len();
+                on_batch(std::mem::take(&mut batch));
+                if cancelled() {
+                    return Err(ListError::Cancelled);
+                }
+            }
+        }
+        if !batch.is_empty() {
+            total += batch.len();
+            on_batch(batch);
+        }
+        Ok(total)
+    }
+
+    pub fn has_subfolder(dir: &Path) -> Option<bool> {
+        let rd = std::fs::read_dir(dir).ok()?;
+        for de in rd.flatten() {
+            if de.file_type().is_ok_and(|ft| ft.is_dir()) {
+                return Some(true);
+            }
+        }
+        Some(false)
+    }
+
+    pub fn stat_entry(dir: &Path, name: &str) -> Result<Option<Entry>, ListError> {
+        if name.is_empty() || name.contains('/') || name.contains('\0') {
+            return Err(ListError::InvalidName);
+        }
+        let path = dir.join(name);
+        match std::fs::symlink_metadata(&path) {
+            Ok(lmeta) => Ok(Some(meta_to_entry(&path, name, &lmeta))),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(map_io_err(e)),
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub use posix::{has_subfolder, list_dir, stat_entry};
 
 #[cfg(test)]
 mod tests {

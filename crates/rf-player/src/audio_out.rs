@@ -83,8 +83,15 @@ impl AudioSink for NullSink {
     }
 }
 
+#[cfg(windows)]
 pub use wasapi::wasapi_sink;
 
+#[cfg(not(windows))]
+pub fn wasapi_sink() -> anyhow::Result<Box<dyn AudioSink>> {
+    anyhow::bail!("WASAPI audio sink is only available on Windows")
+}
+
+#[cfg(windows)]
 mod wasapi {
     use super::AudioSink;
     use anyhow::Context;

@@ -1,20 +1,29 @@
 //! Recycle Bin through the shell namespace (list / restore / empty / info).
 //! Blocking + COM: call off the UI thread.
 
+#[cfg(windows)]
 use windows::Win32::Foundation::{HWND, PROPERTYKEY, S_OK};
+#[cfg(windows)]
 use windows::Win32::System::Com::CoTaskMemFree;
+#[cfg(windows)]
 use windows::Win32::UI::Shell::Common::{ITEMIDLIST, STRRET};
+#[cfg(windows)]
 use windows::Win32::System::SystemServices::{SFGAO_FOLDER, SFGAO_STREAM};
+#[cfg(windows)]
 use windows::Win32::System::Variant::{PSTF_UTC, VARIANT, VariantToFileTime, VariantToStringAlloc, VariantToUInt64};
+#[cfg(windows)]
 use windows::Win32::UI::Shell::{
     CMF_NORMAL, CMINVOKECOMMANDINFO, FOLDERID_RecycleBinFolder, IContextMenu, IEnumIDList, IShellFolder2,
     KF_FLAG_DEFAULT, SHBindToObject, SHCONTF_FOLDERS, SHCONTF_INCLUDEHIDDEN, SHCONTF_NONFOLDERS,
     SHEmptyRecycleBinW, SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND, SHGDN_FORPARSING, SHGDN_NORMAL,
     FOF_NOCONFIRMATION, FOF_NOERRORUI, SHCreateShellItemArray, SHGetKnownFolderIDList, SHQUERYRBINFO, SHQueryRecycleBinW, StrRetToBufW,
 };
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{CreatePopupMenu, DestroyMenu, SW_SHOWNORMAL};
+#[cfg(windows)]
 use windows::core::{GUID, PCSTR, PCWSTR, s};
 
+#[cfg(windows)]
 use crate::shell::ensure_com;
 
 /// One item in the Recycle Bin.
@@ -32,8 +41,23 @@ pub struct RecycleItem {
     pub is_dir: bool,
 }
 
-// {9B174B33-40FF-11D2-A27E-00C04FC30871}: pid 2 = original location, pid 3 = date deleted.
-const FMTID_DISPLACED: GUID = GUID::from_u128(0x9B174B33_40FF_11D2_A27E_00C04FC30871);
+/// What [`restore_moved`] did.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Restored {
+    /// Put back where they were deleted from.
+    pub done: usize,
+    /// No longer in the bin (emptied, restored, or deleted for good meanwhile).
+    pub gone: usize,
+    /// Their old place is taken: left in the bin for the shell's restore, which asks what to do (original, item in the bin).
+    pub taken: Vec<(std::path::PathBuf, std::path::PathBuf)>,
+}
+
+#[cfg(windows)]
+mod win_recycle {
+    use super::*;
+
+    // {9B174B33-40FF-11D2-A27E-00C04FC30871}: pid 2 = original location, pid 3 = date deleted.
+    const FMTID_DISPLACED: GUID = GUID::from_u128(0x9B174B33_40FF_11D2_A27E_00C04FC30871);
 const PKEY_DELETED_FROM: PROPERTYKEY = PROPERTYKEY { fmtid: FMTID_DISPLACED, pid: 2 };
 const PKEY_DATE_DELETED: PROPERTYKEY = PROPERTYKEY { fmtid: FMTID_DISPLACED, pid: 3 };
 // System.Size
@@ -193,16 +217,7 @@ pub fn restore(items: &[RecycleItem]) -> anyhow::Result<()> {
     invoke_on(items, s!("undelete"))
 }
 
-/// What [`restore_moved`] did.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct Restored {
-    /// Put back where they were deleted from.
-    pub done: usize,
-    /// No longer in the bin (emptied, restored, or deleted for good meanwhile).
-    pub gone: usize,
-    /// Their old place is taken: left in the bin for the shell's restore, which asks what to do (original, item in the bin).
-    pub taken: Vec<(std::path::PathBuf, std::path::PathBuf)>,
-}
+/// What [`restore_moved`] did. (Defined above for all platforms.)
 
 /// Puts items the app itself deleted back where they were, by moving each one's `$R` entry back to its old path and removing the
 /// `$I` record beside it: what the bin's "undelete" does, without the shell's engine. `pairs` are (original path, path in the bin), as
@@ -397,8 +412,137 @@ pub fn info() -> anyhow::Result<(u64, u64)> {
     unsafe { SHQueryRecycleBinW(PCWSTR::null(), &mut i)? };
     Ok((i.i64NumItems.max(0) as u64, i.i64Size.max(0) as u64))
 }
+} // mod win_recycle
 
-#[cfg(test)]
+#[cfg(windows)]
+pub use win_recycle::{
+    attribute_survey, cut, delete_by_keys, empty, in_bin, info, list, list_keys_only, restore, restore_moved,
+};
+
+#[cfg(not(windows))]
+mod posix {
+    use std::path::{Path, PathBuf};
+
+    use super::{RecycleItem, Restored};
+
+    pub fn list() -> anyhow::Result<Vec<RecycleItem>> {
+        #[cfg(target_os = "linux")]
+        {
+            let items = trash::os_limited::list().map_err(|e| anyhow::anyhow!("{e}"))?;
+            let out = items
+                .into_iter()
+                .map(|it| {
+                    let is_dir = std::path::Path::new(&it.id).is_dir();
+                    let size = trash::os_limited::metadata(&it)
+                        .ok()
+                        .and_then(|m| m.size.size())
+                        .unwrap_or(0);
+                    RecycleItem {
+                        name: it.name.to_string_lossy().into_owned(),
+                        original_location: it.original_parent.to_string_lossy().into_owned(),
+                        deleted_ms: it.time_deleted * 1000,
+                        size,
+                        parsing_path: it.id.to_string_lossy().into_owned(),
+                        is_dir,
+                    }
+                })
+                .collect();
+            Ok(out)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Ok(Vec::new())
+        }
+    }
+
+    pub fn list_keys_only() -> anyhow::Result<Vec<String>> {
+        Ok(list()?.into_iter().map(|i| i.parsing_path).collect())
+    }
+
+    pub fn restore(items: &[RecycleItem]) -> anyhow::Result<()> {
+        #[cfg(target_os = "linux")]
+        {
+            let keys: std::collections::HashSet<&str> = items.iter().map(|i| i.parsing_path.as_str()).collect();
+            let all = trash::os_limited::list().map_err(|e| anyhow::anyhow!("{e}"))?;
+            let matched: Vec<_> = all.into_iter().filter(|it| keys.contains(it.id.to_string_lossy().as_ref())).collect();
+            trash::os_limited::restore_all(matched).map_err(|e| anyhow::anyhow!("{e}"))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = items;
+            Ok(())
+        }
+    }
+
+    pub fn restore_moved(pairs: &[(PathBuf, PathBuf)], cancel: &dyn Fn() -> bool) -> Restored {
+        let mut out = Restored::default();
+        for (orig, bin) in pairs {
+            if cancel() {
+                break;
+            }
+            if !bin.exists() {
+                out.gone += 1;
+                continue;
+            }
+            if orig.exists() {
+                out.taken.push((orig.clone(), bin.clone()));
+                continue;
+            }
+            if std::fs::rename(bin, orig).is_ok() {
+                out.done += 1;
+            }
+        }
+        out
+    }
+
+    pub fn cut(_items: &[RecycleItem]) -> anyhow::Result<()> {
+        anyhow::bail!("cut from trash is not supported on Linux")
+    }
+
+    pub fn in_bin(path: &Path) -> bool {
+        let s = path.to_string_lossy();
+        s.contains("/.local/share/Trash/") || s.contains("/.Trash-")
+    }
+
+    pub fn delete_by_keys(keys: &[String]) -> anyhow::Result<()> {
+        #[cfg(target_os = "linux")]
+        {
+            let set: std::collections::HashSet<&str> = keys.iter().map(|s| s.as_str()).collect();
+            let all = trash::os_limited::list().map_err(|e| anyhow::anyhow!("{e}"))?;
+            let matched: Vec<_> = all.into_iter().filter(|it| set.contains(it.id.to_string_lossy().as_ref())).collect();
+            trash::os_limited::purge_all(matched).map_err(|e| anyhow::anyhow!("{e}"))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = keys;
+            Ok(())
+        }
+    }
+
+    pub fn empty(_confirm: bool) -> anyhow::Result<()> {
+        #[cfg(target_os = "linux")]
+        {
+            let all = trash::os_limited::list().map_err(|e| anyhow::anyhow!("{e}"))?;
+            trash::os_limited::purge_all(all).map_err(|e| anyhow::anyhow!("{e}"))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Ok(())
+        }
+    }
+
+    pub fn info() -> anyhow::Result<(u64, u64)> {
+        let items = list()?;
+        let count = items.len() as u64;
+        let bytes = items.iter().map(|i| i.size).sum();
+        Ok((count, bytes))
+    }
+}
+
+#[cfg(not(windows))]
+pub use posix::{cut, delete_by_keys, empty, in_bin, info, list, list_keys_only, restore, restore_moved};
+
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
 

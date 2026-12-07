@@ -221,6 +221,7 @@ fn svg(bytes: &[u8], max_side: u32) -> anyhow::Result<Decoded> {
 }
 
 /// Windows Imaging Component: kurulu codec'ler (HEIC, AVIF, JXL, JPEG XR, kamera RAW…).
+#[cfg(windows)]
 fn wic(path: &Path, max_side: u32) -> anyhow::Result<Decoded> {
     use windows::Win32::Foundation::GENERIC_READ;
     use windows::Win32::Graphics::Imaging::*;
@@ -248,6 +249,11 @@ fn wic(path: &Path, max_side: u32) -> anyhow::Result<Decoded> {
         conv.CopyPixels(std::ptr::null(), stride, &mut data)?;
         Ok(Decoded { source: DecodedSource::WindowsCodec, frames: vec![(Bgra { width: nw, height: nh, data }, 0)], orientation: 1, exif: Vec::new(), width: fw, height: fh })
     }
+}
+
+#[cfg(not(windows))]
+fn wic(_path: &Path, _max_side: u32) -> anyhow::Result<Decoded> {
+    Err(anyhow!("Windows Imaging Component is not available on this platform"))
 }
 
 /// Kamera RAW dosyasının içine gömülü en büyük JPEG önizleme.
@@ -465,19 +471,26 @@ pub fn dimensions(path: &Path) -> Option<(u32, u32)> {
             }
         }
     }
-    use windows::Win32::Foundation::GENERIC_READ;
-    use windows::Win32::Graphics::Imaging::*;
-    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
-    use windows::core::PCWSTR;
-    crate::shell::ensure_com();
-    let w = crate::wide::wide(path);
-    unsafe {
-        let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
-        let dec = f.CreateDecoderFromFilename(PCWSTR(w.as_ptr()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?;
-        let frame = dec.GetFrame(0).ok()?;
-        let (mut fw, mut fh) = (0u32, 0u32);
-        frame.GetSize(&mut fw, &mut fh).ok()?;
-        Some((fw, fh))
+    #[cfg(not(windows))]
+    {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::GENERIC_READ;
+        use windows::Win32::Graphics::Imaging::*;
+        use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+        use windows::core::PCWSTR;
+        crate::shell::ensure_com();
+        let w = crate::wide::wide(path);
+        unsafe {
+            let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+            let dec = f.CreateDecoderFromFilename(PCWSTR(w.as_ptr()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?;
+            let frame = dec.GetFrame(0).ok()?;
+            let (mut fw, mut fh) = (0u32, 0u32);
+            frame.GetSize(&mut fw, &mut fh).ok()?;
+            Some((fw, fh))
+        }
     }
 }
 

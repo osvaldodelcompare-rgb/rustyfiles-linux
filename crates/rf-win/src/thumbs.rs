@@ -6,19 +6,26 @@ use std::sync::Arc;
 
 use crossbeam_channel::{Receiver, Sender};
 use parking_lot::Mutex;
+#[cfg(windows)]
 use windows::Win32::Foundation::SIZE;
+#[cfg(windows)]
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DIBSECTION, DeleteObject, GetDC, GetDIBits, GetObjectW, HBITMAP,
     HGDIOBJ, ReleaseDC,
 };
+#[cfg(windows)]
 use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL, THREAD_MODE_BACKGROUND_BEGIN};
+#[cfg(windows)]
 use windows::Win32::UI::Shell::{
     IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY,
     SIIGBF_RESIZETOFIT, SIIGBF_THUMBNAILONLY,
 };
+#[cfg(windows)]
 use windows::core::PCWSTR;
 
+#[cfg(windows)]
 use crate::shell::ensure_com;
+#[cfg(windows)]
 use crate::wide::wide;
 
 /// Straight-alpha BGRA, top-down rows.
@@ -46,6 +53,7 @@ pub enum Kind {
 /// WHY (issue 307): thumbnails were asked for a fixed list of types only (pictures, videos, PDFs and a few more), so a type that a
 /// thumbnail extension such as SageThumbs 2K draws (`.pcraft`, `.swf`, a sound file's cover) stayed an icon here while Explorer
 /// showed its picture.
+#[cfg(windows)]
 pub fn has_provider(ext: &str) -> bool {
     static KNOWN: Mutex<Option<std::collections::HashMap<String, bool>>> = Mutex::new(None);
     if ext.is_empty() || ext.len() > 32 || !ext.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '+' | '~')) {
@@ -62,12 +70,22 @@ pub fn has_provider(ext: &str) -> bool {
 
 /// What the shell answers for an extension nobody registered: a provider that stands for every file there is (should one exist)
 /// is no sign that this type has a picture of its own.
+#[cfg(not(windows))]
+pub fn has_provider(ext: &str) -> bool {
+    matches!(
+        ext,
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "tif" | "tiff" | "tga" | "qoi" | "pnm" | "svg" | "svgz" | "psd"
+    )
+}
+
+#[cfg(windows)]
 fn none_provider() -> Option<String> {
     static NONE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     NONE.get_or_init(|| provider_of("rustyfiles-no-such-type")).clone()
 }
 
 /// The class of the thumbnail provider the shell would use for this extension (IThumbnailProvider, or the older IExtractImage).
+#[cfg(windows)]
 fn provider_of(ext: &str) -> Option<String> {
     use windows::Win32::UI::Shell::{ASSOCF_NONE, ASSOCSTR_SHELLEXTENSION, AssocQueryStringW};
     let dotted = wide(&format!(".{ext}"));
@@ -93,6 +111,7 @@ fn provider_of(ext: &str) -> Option<String> {
 /// and then wait for the GDI+ lock: a deadlock that also blocks every new thread of the
 /// process (the folder listing never starts). With our own reference held for the whole
 /// process lifetime, the shell's shutdown calls only decrement the count and never wait.
+#[cfg(windows)]
 pub fn keep_gdiplus_alive() {
     use windows::Win32::Graphics::GdiPlus::{GdiplusStartup, GdiplusStartupInput, Status};
     static ONCE: std::sync::Once = std::sync::Once::new();
@@ -110,6 +129,9 @@ pub fn keep_gdiplus_alive() {
 /// program's own thumbnail provider may be missing, or draw only the page (CorelDRAW's is blank
 /// when the design sits beside the page). An Illustrator file that is a PDF and has no saved
 /// thumbnail gets its first artboard drawn.
+#[cfg(not(windows))]
+pub fn keep_gdiplus_alive() {}
+
 fn design_thumbnail(path: &Path, size: u32) -> Option<Bgra> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     if !crate::design::is_design_ext(&ext) {
@@ -121,23 +143,28 @@ fn design_thumbnail(path: &Path, size: u32) -> Option<Bgra> {
     if ext != "ai" {
         return None;
     }
-    let mut head = [0u8; 5];
-    use std::io::Read;
-    std::fs::File::open(path).ok()?.read_exact(&mut head).ok()?;
-    if &head != b"%PDF-" {
-        return None;
+    #[cfg(windows)]
+    {
+        let mut head = [0u8; 5];
+        use std::io::Read;
+        std::fs::File::open(path).ok()?.read_exact(&mut head).ok()?;
+        if &head != b"%PDF-" {
+            return None;
+        }
+        // Windows' PDF engine on a thread of its own (it wants a multithreaded apartment)
+        let p = path.to_path_buf();
+        return std::thread::spawn(move || -> Option<Bgra> {
+            let pdf = crate::look::pdf::Pdf::open(&p, None).ok()?;
+            let (w, h) = pdf.page_size(0).ok()?;
+            let width = if h > w { (size as f32 * w / h.max(1.0)).round() as u32 } else { size };
+            pdf.render(0, width.max(16)).ok()
+        })
+        .join()
+        .ok()
+        .flatten();
     }
-    // Windows' PDF engine on a thread of its own (it wants a multithreaded apartment)
-    let p = path.to_path_buf();
-    std::thread::spawn(move || -> Option<Bgra> {
-        let pdf = crate::look::pdf::Pdf::open(&p, None).ok()?;
-        let (w, h) = pdf.page_size(0).ok()?;
-        let width = if h > w { (size as f32 * w / h.max(1.0)).round() as u32 } else { size };
-        pdf.render(0, width.max(16)).ok()
-    })
-    .join()
-    .ok()
-    .flatten()
+    #[cfg(not(windows))]
+    None
 }
 
 /// A maker of video thumbnails that the program registers (`set_video_thumbnail`): this crate does not depend on the video engine
@@ -150,6 +177,7 @@ pub fn set_video_thumbnail(f: fn(&Path, u32) -> Option<Bgra>) {
     let _ = VIDEO_THUMBNAIL.set(f);
 }
 
+#[cfg(windows)]
 pub fn get_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<Bgra> {
     if matches!(kind, Kind::Thumbnail) {
         if let Some(b) = design_thumbnail(path, size) {
@@ -245,6 +273,39 @@ pub fn get_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<Bgra> {
     r
 }
 
+#[cfg(not(windows))]
+pub fn get_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<Bgra> {
+    if matches!(kind, Kind::Thumbnail) {
+        if let Some(b) = design_thumbnail(path, size) {
+            return Ok(b);
+        }
+        if crate::embedded_thumb::handles(path)
+            && let Some(b) = crate::embedded_thumb::thumbnail(path, size)
+        {
+            return Ok(b);
+        }
+        if crate::embedded_thumb::enabled()
+            && let Some(f) = VIDEO_THUMBNAIL.get()
+            && let Some(b) = f(path, size)
+        {
+            return Ok(b);
+        }
+        if crate::psd_thumb::handles(path)
+            && let Some(b) = crate::psd_thumb::thumbnail(path, size)
+        {
+            return Ok(b);
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        crate::platform::linux::icon_or_thumbnail(path, size, kind)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        anyhow::bail!("thumbnails not implemented on this platform")
+    }
+}
+
 /// The sizes icons come in (Windows' image lists and the usual .ico sizes): an icon asked at another size is asked at the next one up.
 const ICON_STEPS: [u32; 10] = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256];
 
@@ -307,6 +368,7 @@ fn fit_to(b: Bgra, size: u32) -> Bgra {
 }
 
 /// The file's own picture only (a song's cover art, a video's frame), never its type's icon: `None` when it has none. Blocking.
+#[cfg(windows)]
 pub fn picture_only(path: &Path, size: u32) -> Option<Bgra> {
     keep_gdiplus_alive();
     ensure_com();
@@ -321,6 +383,12 @@ pub fn picture_only(path: &Path, size: u32) -> Option<Bgra> {
     r
 }
 
+#[cfg(not(windows))]
+pub fn picture_only(path: &Path, size: u32) -> Option<Bgra> {
+    get_image(path, size, Kind::ThumbnailOnly).ok()
+}
+
+#[cfg(windows)]
 fn hbitmap_to_bgra(hbmp: HBITMAP) -> anyhow::Result<Bgra> {
     unsafe {
         let mut ds = DIBSECTION::default();
@@ -439,6 +507,7 @@ const LANE_THREADS: usize = 2;
 /// at the same moment) and WIC's 12 ms; on an idle machine 23 to 75 ms and 9 ms. Everything else, and a file WIC cannot
 /// read, is the shell's.
 fn urgent_image(path: &Path, size: u32, kind: Kind) -> Option<Bgra> {
+    #[cfg(windows)]
     if matches!(kind, Kind::Thumbnail) && crate::pane_picture::handles(path) {
         if let Ok(b) = crate::pane_picture::decode(path, size) {
             return Some(b);
@@ -489,6 +558,7 @@ impl Lane {
                     // Normal priority on purpose, and not background mode: the workers below run at the lowest CPU and I/O
                     // priority so that a folder of thousands of tiles never slows the user down; the picture the user waits
                     // for is the user's work.
+                    #[cfg(windows)]
                     ensure_com();
                     while rx.recv().is_ok() {
                         loop {
@@ -530,11 +600,14 @@ impl ThumbPool {
             std::thread::Builder::new()
                 .name(format!("rf-thumb-{i}"))
                 .spawn(move || {
+                    #[cfg(windows)]
                     unsafe {
                         // Background mode lowers CPU *and* I/O priority: never compete with the user's work.
                         let _ = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
                         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
                     }
+                    #[cfg(windows)]
+                    #[cfg(windows)]
                     ensure_com();
                     while rx.recv().is_ok() {
                         loop {
@@ -590,7 +663,7 @@ impl ThumbPool {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     #[test]
     fn an_icon_is_asked_at_the_next_size_it_comes_in() {

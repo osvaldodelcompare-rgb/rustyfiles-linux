@@ -10,9 +10,12 @@
 //! Intensity is a duty cycle over 100 ms windows. Hard time limit: default 20 s, max 120 s.
 //! Ctrl+C stops cleanly.
 
+#[cfg(windows)]
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(windows)]
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
 use windows::{
     Win32::{
         Foundation::HMODULE,
@@ -37,8 +40,10 @@ use windows::{
     core::{BOOL, PCSTR, PCWSTR, s, w},
 };
 
+#[cfg(windows)]
 static STOP: AtomicBool = AtomicBool::new(false);
 
+#[cfg(windows)]
 unsafe extern "system" fn ctrl_handler(kind: u32) -> BOOL {
     if kind == CTRL_C_EVENT || kind == CTRL_BREAK_EVENT {
         STOP.store(true, Ordering::SeqCst);
@@ -47,23 +52,29 @@ unsafe extern "system" fn ctrl_handler(kind: u32) -> BOOL {
     BOOL(0)
 }
 
+#[cfg(windows)]
 const RT_W: u32 = 2560;
+#[cfg(windows)]
 const RT_H: u32 = 1440;
 
+#[cfg(windows)]
 const VS_SRC: &str = "float4 main(uint id:SV_VertexID):SV_Position{\
  float2 uv=float2(id&2, (id<<1)&2); return float4(uv*2.0-1.0,0,1);}";
 
+#[cfg(windows)]
 const PS_SRC: &str = "float4 main(float4 p:SV_Position):SV_Target{\
  float x=p.x*0.001, y=p.y*0.001;\
  [loop] for(int i=0;i<LOOPS;i++){ x=sin(x*1.0001+y)+cos(y*0.999-x); y=x*y*0.5+sin(y);}\
  return float4(x,y,x*y,1);}";
 
+#[cfg(windows)]
 const CS_SRC: &str = "RWStructuredBuffer<float> o:register(u0);\
  [numthreads(256,1,1)] void main(uint3 id:SV_DispatchThreadID){\
  float x=id.x*0.001, y=id.x*0.002;\
  [loop] for(int i=0;i<LOOPS;i++){ x=sin(x*1.0001+y)+cos(y*0.999-x); y=x*y*0.5+sin(y);}\
  o[id.x]=x+y;}";
 
+#[cfg(windows)]
 fn compile(src: &str, loops: u32, entry: PCSTR, target: PCSTR) -> windows::core::Result<Vec<u8>> {
     let src = src.replace("LOOPS", &loops.to_string());
     let mut blob: Option<ID3DBlob> = None;
@@ -96,6 +107,7 @@ fn compile(src: &str, loops: u32, entry: PCSTR, target: PCSTR) -> windows::core:
     Ok(unsafe { std::slice::from_raw_parts(blob.GetBufferPointer() as *const u8, blob.GetBufferSize()) }.to_vec())
 }
 
+#[cfg(windows)]
 struct Args {
     seconds: f64,
     intensity: f64,
@@ -105,6 +117,7 @@ struct Args {
     chunk_ms: f64,
 }
 
+#[cfg(windows)]
 fn parse_args() -> Args {
     let mut a = Args { seconds: 20.0, intensity: 100.0, mode: "ps".into(), pdh: true, loops: 256, chunk_ms: 4.0 };
     let mut it = std::env::args().skip(1);
@@ -129,6 +142,7 @@ fn parse_args() -> Args {
     a
 }
 
+#[cfg(windows)]
 fn usage(msg: &str) -> ! {
     if !msg.is_empty() {
         eprintln!("error: {msg}");
@@ -139,12 +153,14 @@ fn usage(msg: &str) -> ! {
 
 /// PDH sampler over all `\GPU Engine(*)` instances; groups by engine type, sums processes per engine,
 /// reports the busiest engine of each type.
+#[cfg(windows)]
 struct Pdh {
     query: PDH_HQUERY,
     counter: PDH_HCOUNTER,
     buf: Vec<u64>,
 }
 
+#[cfg(windows)]
 impl Pdh {
     fn open() -> Option<Self> {
         unsafe {
@@ -208,12 +224,14 @@ impl Pdh {
     }
 }
 
+#[cfg(windows)]
 impl Drop for Pdh {
     fn drop(&mut self) {
         unsafe { PdhCloseQuery(self.query) };
     }
 }
 
+#[cfg(windows)]
 fn pick_adapter() -> windows::core::Result<IDXGIAdapter1> {
     unsafe {
         let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
@@ -235,6 +253,7 @@ fn pick_adapter() -> windows::core::Result<IDXGIAdapter1> {
     }
 }
 
+#[cfg(windows)]
 fn main() {
     let args = parse_args();
     unsafe { SetConsoleCtrlHandler(Some(ctrl_handler), true).ok() };
@@ -244,6 +263,7 @@ fn main() {
     }
 }
 
+#[cfg(windows)]
 fn run(args: &Args) -> windows::core::Result<()> {
     unsafe {
         let adapter = pick_adapter()?;
@@ -452,4 +472,9 @@ fn run(args: &Args) -> windows::core::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("gpustress: only available on Windows");
 }
