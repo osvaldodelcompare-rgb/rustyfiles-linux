@@ -22,3 +22,7 @@ DISPLAY=:0 ./target/release/rf-app "$HOME"
 
 - Ajustes finos de paridad visual y contraste en uso diario frente a la referencia oscura original.
 - Revisión del aviso de `.SystemUIFont` en X11/GPUI y pruebas en casos borde (unidades montadas y comprimidos).
+
+
+<img width="1440" height="880" alt="imagen" src="https://github.com/user-attachments/assets/e5e83cd3-3ebb-4e76-8e8d-c0432f1cb033" />
+
